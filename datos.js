@@ -28,6 +28,9 @@ export async function sha256hex(txt) {
   return [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, "0")).join("");
 }
 
+// Número de socio con 4 dígitos (se agranda solo si pasa de 9999)
+export const numeroSocio = n => n == null ? null : String(n).padStart(4, "0");
+
 // Misma regla que la vista v_socios_estado de la base
 export function estadoSocio(s, diasAviso) {
   if (!s.activo) return "inactivo";
@@ -39,7 +42,7 @@ export function estadoSocio(s, diasAviso) {
 // =====================================================================
 // MODO PRUEBA: todo en localStorage del navegador
 // =====================================================================
-const CLAVE = "gimnasio-demo-v6";
+const CLAVE = "gimnasio-demo-v7";
 
 function semilla() {
   const h = hoy();
@@ -57,10 +60,11 @@ function semilla() {
       msg_vencido: "Hola {nombre}, tu cuota venció el {vence}. Pasá a renovarla cuando puedas.",
       dias_aviso_previo: 3, minutos_permanencia: 90,
     },
-    config_tecnica: { facturacion_arca: false, rele_habilitado: false, rele_tiempo_ms: 3000, dias_gracia: 0 },
+    config_tecnica: { facturacion_arca: false, rele_habilitado: false, rele_tiempo_ms: 3000, dias_gracia: 0,
+      carga_inicial: true, dias_carga_atrasada: 7 },
     planes: [
       { id: 1, nombre: "Mensual libre", precio: 25000, duracion_dias: 30, dias_por_semana: null, activo: true, link_pago: "https://mpago.la/ejemplo-mutar" },
-      { id: 2, nombre: "3 veces por semana", precio: 18000, duracion_dias: 30, dias_por_semana: 3, activo: true },
+      { id: 2, nombre: "3 veces por semana", precio: 18000, duracion_dias: 30, dias_por_semana: 3, clases_por_periodo: 12, activo: true },
       { id: 3, nombre: "Pase diario", precio: 3000, duracion_dias: 1, dias_por_semana: null, activo: true },
     ],
     socios: [], pagos: [], caja: [], rutinas: [], accesos: [],
@@ -72,6 +76,7 @@ function semilla() {
       nfc_uid: "04" + (0xA1B2C3 + i * 4099).toString(16).toUpperCase(), pin: "",
       plan_id: i % 3 === 1 ? 2 : 1, vence_el: sumarDias(h, vencen[i]), activo: true,
       apto_medico_vence: null, contacto_emergencia: "", notas: "",
+      socio_desde: sumarDias(h, -(400 - i * 31)), numero_socio: null,
     });
   });
   // entradas de hoy: una cada ~25 minutos hacia atrás desde ahora
@@ -90,11 +95,11 @@ function semilla() {
   db.caja.push({ id: ++db.seq, fecha: sumarDias(h, -2), tipo: "gasto", categoria: "Luz", monto: 38000, medio: "transferencia", comprobante: "interno", descripcion: "Factura EDESAL" });
   db.caja.push({ id: ++db.seq, fecha: h, tipo: "ingreso", categoria: "Venta", monto: 2500, medio: "efectivo", comprobante: "interno", descripcion: "2 aguas" });
   // una rutina de ejemplo
-  db.rutinas.push({ id: 1, socio_id: 1, nombre: "Día A – Pecho y tríceps", activa: true, ejercicios: [
-    { ejercicio: "Press banca con barra", series: 4, repeticiones: "10", peso: "50 kg", ejercicio_ref: "bench-press" },
-    { ejercicio: "Press inclinado con mancuernas", series: 3, repeticiones: "12", peso: "18 kg", ejercicio_ref: "incline-dumbbell-press" },
-    { ejercicio: "Fondos de tríceps", series: 3, repeticiones: "al fallo", peso: "", ejercicio_ref: "tricep-dips-using-body-weight" },
-    { ejercicio: "Tríceps en polea", series: 3, repeticiones: "12", peso: "25 kg", ejercicio_ref: "triceps-pushdown-with-cable" },
+  db.rutinas.push({ id: 1, socio_id: 1, nombre: "Rutina", activa: true, ejercicios: [
+    { dia: 1, ejercicio: "Press banca con barra", series: 4, repeticiones: "10", ejercicio_ref: "bench-press" },
+    { dia: 1, ejercicio: "Press inclinado con mancuernas", series: 3, repeticiones: "12", ejercicio_ref: "incline-dumbbell-press" },
+    { dia: 1, ejercicio: "Fondos de tríceps", series: 3, repeticiones: "al fallo", ejercicio_ref: "tricep-dips-using-body-weight" },
+    { dia: 1, ejercicio: "Tríceps en polea", series: 3, repeticiones: "12", ejercicio_ref: "triceps-pushdown-with-cable" },
   ]});
   return db;
 }
@@ -114,8 +119,26 @@ export async function prepararDemo() {
 function escribir(db) { try { localStorage.setItem(CLAVE, JSON.stringify(db)); } catch {} }
 function cambiar(fn) { const db = leer(); const r = fn(db); escribir(db); return r; }
 
+// Desde qué día corre el período pago de hoy (misma regla que _inicio_periodo)
+function inicioPeriodo(db, s) {
+  const h = hoy();
+  const p = db.pagos.filter(x => x.socio_id === s.id && x.periodo_desde <= h && x.periodo_hasta >= h).sort((a, b) => b.id - a.id)[0];
+  if (p) return p.periodo_desde;
+  const plan = db.planes.find(x => x.id === s.plan_id);
+  return s.vence_el ? sumarDias(s.vence_el, -((plan?.duracion_dias || 30) - 1)) : h;
+}
+// Días distintos que vino en el período (hasta el día "hasta", incluido)
+function clasesUsadas(db, s, hasta) {
+  const desde = inicioPeriodo(db, s);
+  return new Set(db.accesos.filter(a => a.socio_id === s.id && ["ok", "pasado_clases"].includes(a.resultado))
+    .map(a => a.fecha_hora.slice(0, 10)).filter(d => d >= desde && d <= hasta)).size;
+}
+const ahoraAR = () => new Date().toLocaleString("sv-SE", { timeZone: "America/Argentina/Buenos_Aires" }).replace(" ", "T") + "-03:00";
+
 const demo = {
-  async sesion() { return { rol: "tecnico", nombre: "Prueba" }; },
+  async sesion() { return { id: "demo", rol: "tecnico", nombre: "Prueba", modo: localStorage.getItem("demo-modo") || "completo" }; },
+  async perfiles() { return [{ id: "demo", nombre: "Prueba", rol: "tecnico", modo: localStorage.getItem("demo-modo") || "completo" }]; },
+  async guardarModo(_id, modo) { localStorage.setItem("demo-modo", modo); },
   async login() {}, async logout() {},
   async reiniciar() { localStorage.removeItem(CLAVE); },
 
@@ -132,8 +155,26 @@ const demo = {
   },
 
   async socios() {
-    const db = leer();
-    return db.socios.map(s => ({ ...s, plan_nombre: db.planes.find(p => p.id === s.plan_id)?.nombre ?? "" }));
+    const db = leer(); const h = hoy();
+    return db.socios.map(s => {
+      const plan = db.planes.find(p => p.id === s.plan_id);
+      return { ...s, plan_nombre: plan?.nombre ?? "", clases_por_periodo: plan?.clases_por_periodo ?? null,
+        clases_usadas: plan?.clases_por_periodo && s.vence_el >= h ? clasesUsadas(db, s, h) : null };
+    });
+  },
+  async cargarVencimiento(id, fecha) {
+    cambiar(db => {
+      if (!db.config_tecnica.carga_inicial) throw new Error("La carga inicial ya está cerrada: el vencimiento se actualiza cobrando la cuota");
+      db.socios.find(x => x.id === id).vence_el = fecha;
+    });
+  },
+  async cerrarCargaInicial() {
+    return cambiar(db => {
+      let n = Math.max(0, ...db.socios.map(s => s.numero_socio || 0)), k = 0;
+      [...db.socios].filter(s => !s.numero_socio).sort((a, b) => (a.socio_desde || "9").localeCompare(b.socio_desde || "9") || a.id - b.id)
+        .forEach(s => { s.numero_socio = ++n; k++; });
+      db.config_tecnica.carga_inicial = false; return k;
+    });
   },
   async guardarSocio(s, pin) {
     const pin_hash = pin ? await sha256hex(pin) : null;
@@ -142,8 +183,11 @@ const demo = {
       if (dup("dni", s.dni)) throw new Error("Ya hay un socio con ese DNI");
       if (dup("nfc_uid", s.nfc_uid)) throw new Error("Esa tarjeta ya está asignada a otro socio");
       if (dup("pin_hash", pin_hash)) throw new Error("Ese PIN ya lo usa otro socio");
-      if (s.id) { Object.assign(db.socios.find(x => x.id === s.id), s, pin_hash ? { pin_hash } : {}); return s.id; }
-      const id = ++db.seq; db.socios.push({ ...s, id, pin_hash, activo: true, vence_el: null }); return id;
+      const { clases_por_periodo, clases_usadas, plan_nombre, numero_socio, vence_el, ...resto } = s;
+      if (s.id) { Object.assign(db.socios.find(x => x.id === s.id), resto, pin_hash ? { pin_hash } : {}); return s.id; }
+      const id = ++db.seq;
+      const num = db.config_tecnica.carga_inicial ? null : Math.max(0, ...db.socios.map(x => x.numero_socio || 0)) + 1;
+      db.socios.push({ socio_desde: hoy(), ...resto, id, pin_hash, activo: true, vence_el: null, numero_socio: num }); return id;
     });
   },
 
@@ -153,21 +197,19 @@ const demo = {
       const s = db.socios.find(x => x.pin_hash === pinHash);
       const h = hoy();
       let res = "desconocido";
+      const plan = s && db.planes.find(p => p.id === s.plan_id);
       if (s) {
-        const plan = db.planes.find(p => p.id === s.plan_id);
         const gracia = db.config_tecnica.dias_gracia || 0;
-        const lunes = sumarDias(h, -((new Date(h + "T12:00:00Z").getUTCDay() + 6) % 7));
-        const diasSemana = new Set(db.accesos.filter(a => a.socio_id === s.id && a.resultado === "ok")
-          .map(a => a.fecha_hora.slice(0, 10)).filter(d => d >= lunes && d < h)).size;
         res = !s.activo ? "inactivo"
           : !s.vence_el || sumarDias(s.vence_el, gracia) < h ? "vencido"
-          : plan?.dias_por_semana && diasSemana >= plan.dias_por_semana ? "limite_semanal" : "ok";
+          : plan?.clases_por_periodo && clasesUsadas(db, s, sumarDias(h, -1)) >= plan.clases_por_periodo ? "pasado_clases" : "ok";
       }
-      const ahora = new Date().toLocaleString("sv-SE", { timeZone: "America/Argentina/Buenos_Aires" }).replace(" ", "T") + "-03:00";
-      db.accesos.push({ id: ++db.seq, socio_id: s?.id ?? null, metodo: "pin", resultado: res, fecha_hora: ahora });
-      const plan = s && db.planes.find(p => p.id === s.plan_id);
-      return { resultado: res, nombre: s?.nombre ?? null, vence: s?.vence_el ?? null, plan: plan?.nombre ?? null,
-        link_pago: ["vencido", "limite_semanal"].includes(res) ? plan?.link_pago || null : null };
+      const acceso = { id: ++db.seq, socio_id: s?.id ?? null, metodo: "pin", resultado: res, fecha_hora: ahoraAR() };
+      db.accesos.push(acceso);
+      setTimeout(() => window.dispatchEvent(new CustomEvent("entrada-demo", { detail: acceso })), 0);
+      return { resultado: res, socio_id: s?.id ?? null, nombre: s?.nombre ?? null, numero: s?.numero_socio ?? null,
+        vence: s?.vence_el ?? null, plan: plan?.nombre ?? null, clases: plan?.clases_por_periodo ?? null,
+        link_pago: res === "vencido" ? plan?.link_pago || null : null };
     });
   },
 
@@ -176,19 +218,22 @@ const demo = {
     cambiar(db => {
       const s = db.socios.find(x => x.id === p.socio_id);
       const plan = db.planes.find(x => x.id === p.plan_id);
-      const fecha = hoy();
+      const fecha = p.fecha || hoy();
+      const max = db.config_tecnica.dias_carga_atrasada ?? 7;
+      if (fecha > hoy()) throw new Error("La fecha del cobro no puede ser futura");
+      if (fecha < sumarDias(hoy(), -max)) throw new Error(`Solo se pueden cargar cobros de hasta ${max} días atrás`);
       const desde = s.vence_el && s.vence_el >= fecha ? sumarDias(s.vence_el, 1) : fecha;
       const hasta = sumarDias(desde, plan.duracion_dias - 1);
       s.vence_el = hasta; s.plan_id = plan.id;
       const id = ++db.seq;
       db.pagos.push({ ...p, id, fecha, periodo_desde: desde, periodo_hasta: hasta });
-      db.caja.push({ id: ++db.seq, fecha, tipo: "ingreso", categoria: "Cuota", monto: p.monto, medio: p.medio,
+      db.caja.push({ id: ++db.seq, fecha, creado_el: new Date().toISOString(), tipo: "ingreso", categoria: "Cuota", monto: p.monto, medio: p.medio,
         comprobante: p.comprobante, descripcion: `Cuota ${s.apellido}, ${s.nombre}`, pago_id: id });
     });
   },
 
   async caja(mes) { return leer().caja.filter(m => m.fecha.startsWith(mes)).sort((a, b) => b.fecha.localeCompare(a.fecha) || b.id - a.id); },
-  async agregarMovimiento(m) { cambiar(db => { db.caja.push({ ...m, id: ++db.seq }); }); },
+  async agregarMovimiento(m) { cambiar(db => { db.caja.push({ ...m, id: ++db.seq, creado_el: new Date().toISOString() }); }); },
   async borrarMovimiento(id) {
     cambiar(db => {
       const m = db.caja.find(x => x.id === id);
@@ -204,11 +249,15 @@ const demo = {
       .map(a => { const s = db.socios.find(x => x.id === a.socio_id); return { ...a, nombre: s ? `${s.nombre} ${s.apellido}` : "Tarjeta desconocida" }; });
   },
 
-  async rutinas(socioId) { return leer().rutinas.filter(r => r.socio_id === socioId); },
+  async rutinas(socioId) { return leer().rutinas.filter(r => r.socio_id === socioId).sort((a, b) => b.id - a.id); },
   async guardarRutina(r) {
     cambiar(db => {
       if (r.id) Object.assign(db.rutinas.find(x => x.id === r.id), r);
-      else db.rutinas.push({ ...r, id: ++db.seq, activa: true });
+      else {
+        // rutina nueva: la anterior queda guardada como "anterior"
+        db.rutinas.filter(x => x.socio_id === r.socio_id).forEach(x => { x.activa = false; });
+        db.rutinas.push({ ...r, id: ++db.seq, activa: true, creado_el: new Date().toISOString() });
+      }
     });
   },
   async borrarRutina(id) { cambiar(db => { db.rutinas = db.rutinas.filter(x => x.id !== id); }); },
@@ -225,6 +274,9 @@ const demo = {
   },
 
   async exportar() { return leer(); },
+  async setClavePlanilla() {},
+  // Avisos en vivo: en modo prueba las entradas vienen del modo entrada de esta misma PC
+  escucharEntradas(cb) { window.addEventListener("entrada-demo", e => cb(e.detail)); },
 };
 
 // =====================================================================
@@ -254,8 +306,20 @@ const nube = {
     const c = await cliente();
     const { data: { session } } = await c.auth.getSession();
     if (!session) return null;
-    const p = ok(await c.from("perfiles").select("nombre, rol").eq("id", session.user.id).single());
-    return p;
+    let r = await c.from("perfiles").select("id, nombre, rol, modo").eq("id", session.user.id).single();
+    // si todavía no se corrió el script 08 (no existe "modo"), entra igual en modo completo
+    if (r.error) r = await c.from("perfiles").select("id, nombre, rol").eq("id", session.user.id).single();
+    return { modo: "completo", ...ok(r) };
+  },
+  async perfiles() { const c = await cliente(); return ok(await c.from("perfiles").select("id, nombre, rol, modo").order("nombre")); },
+  async guardarModo(id, modo) { const c = await cliente(); ok(await c.from("perfiles").update({ modo }).eq("id", id)); },
+  async cargarVencimiento(id, fecha) { const c = await cliente(); ok(await c.rpc("cargar_vencimiento", { p_socio: id, p_vence: fecha })); },
+  async cerrarCargaInicial() { const c = await cliente(); return ok(await c.rpc("cerrar_carga_inicial")); },
+  async setClavePlanilla(clave) { const c = await cliente(); ok(await c.rpc("set_clave_planilla", { p_clave: clave })); },
+  // Avisos en vivo: la base avisa cada entrada nueva (Supabase Realtime)
+  async escucharEntradas(cb) {
+    const c = await cliente();
+    c.channel("entradas").on("postgres_changes", { event: "INSERT", schema: "public", table: "accesos" }, p => cb(p.new)).subscribe();
   },
   async login(email, password) { const c = await cliente(); ok(await c.auth.signInWithPassword({ email, password })); },
   async logout() { const c = await cliente(); await c.auth.signOut(); },
@@ -286,7 +350,10 @@ const nube = {
   },
   async guardarSocio(s, pin) {
     const c = await cliente();
-    const { id, estado, dias_restantes, plan_nombre, pin_hash, creado_el, pin: _p, ...resto } = s;
+    // se sacan los campos calculados por la vista y los que no se tocan desde acá
+    // (el vencimiento solo cambia cobrando; el número de socio lo pone la base)
+    const { id, estado, dias_restantes, plan_nombre, pin_hash, creado_el, pin: _p,
+      clases_por_periodo, clases_usadas, numero_socio, vence_el, ...resto } = s;
     let socioId = id;
     if (id) ok(await c.from("socios").update(resto).eq("id", id));
     else socioId = ok(await c.from("socios").insert(resto).select("id").single()).id;
@@ -323,17 +390,22 @@ const nube = {
 
   async rutinas(socioId) {
     const c = await cliente();
-    const r = ok(await c.from("rutinas").select("*, rutina_ejercicios(*)").eq("socio_id", socioId).order("id"));
+    const r = ok(await c.from("rutinas").select("*, rutina_ejercicios(*)").eq("socio_id", socioId).order("id", { ascending: false }));
     return r.map(x => ({ ...x, ejercicios: (x.rutina_ejercicios || []).sort((a, b) => a.orden - b.orden) }));
   },
   async guardarRutina(r) {
     const c = await cliente();
     let id = r.id;
     if (id) ok(await c.from("rutinas").update({ nombre: r.nombre }).eq("id", id));
-    else id = ok(await c.from("rutinas").insert({ socio_id: r.socio_id, nombre: r.nombre }).select("id").single()).id;
+    else {
+      id = ok(await c.from("rutinas").insert({ socio_id: r.socio_id, nombre: r.nombre, activa: true }).select("id").single()).id;
+      // rutina nueva: las anteriores quedan guardadas como "anteriores"
+      ok(await c.from("rutinas").update({ activa: false }).eq("socio_id", r.socio_id).neq("id", id));
+    }
     ok(await c.from("rutina_ejercicios").delete().eq("rutina_id", id));
     if (r.ejercicios.length) ok(await c.from("rutina_ejercicios").insert(
-      r.ejercicios.map((e, i) => ({ ...e, rutina_id: id, orden: i + 1 }))));
+      r.ejercicios.map((e, i) => ({ ejercicio: e.ejercicio, series: e.series ?? null, repeticiones: e.repeticiones ?? null,
+        peso: e.peso ?? null, ejercicio_ref: e.ejercicio_ref ?? null, dia: e.dia || 1, rutina_id: id, orden: i + 1 }))));
   },
   async borrarRutina(id) { const c = await cliente(); ok(await c.from("rutinas").delete().eq("id", id)); },
 
@@ -362,4 +434,82 @@ const nube = {
   },
 };
 
-export const datos = MODO === "nube" ? nube : demo;
+// =====================================================================
+// MEMORIA (caché) para que las pestañas abran al instante
+// Idea: "mostrar lo que ya tengo y actualizar por detrás".
+// - Si un dato está en memoria, se devuelve YA (sin esperar a internet).
+// - Si además está "viejo" (pasó su tiempo de vida), se pide de nuevo por
+//   detrás; cuando llega y es distinto, se avisa con el evento
+//   "datos-nuevos" y la pantalla se vuelve a dibujar sola.
+// - Lo que se GUARDA (cobros, socios, caja) va directo a la base, nunca
+//   queda esperando en memoria. Después de guardar se borra de memoria lo
+//   que cambió, así la próxima lectura trae lo real.
+// =====================================================================
+const VIDA = {                 // cuánto tiempo (ms) se considera "fresco" cada dato
+  config: 10 * 60e3, planes: 10 * 60e3, ejerciciosPersonalizados: 10 * 60e3,
+  rutinas: 60e3,
+  socios: 0, accesosHoy: 0, caja: 0,   // datos vivos: se muestran de memoria pero se actualizan siempre
+};
+// qué lecturas quedan desactualizadas después de cada escritura
+const INVALIDA = {
+  guardarConfigGym: ["config"], guardarConfigTec: ["config"],
+  guardarPlan: ["planes", "socios"],
+  guardarSocio: ["socios"],
+  registrarPago: ["socios", "caja"],
+  agregarMovimiento: ["caja"], borrarMovimiento: ["caja"],
+  guardarRutina: ["rutinas"], borrarRutina: ["rutinas"],
+  cargarVencimiento: ["socios"], cerrarCargaInicial: ["socios", "config"],
+  guardarEjercicioPersonalizado: ["ejerciciosPersonalizados"],
+  validarRecepcion: ["accesosHoy"],
+  login: ["*"], logout: ["*"], reiniciar: ["*"],
+};
+
+function conMemoria(base) {
+  const memo = new Map();      // clave -> { t: cuándo llegó, v: valor, json: para comparar }
+  const enCurso = new Map();   // clave -> promesa (no pedir dos veces lo mismo a la vez)
+  let generacion = 0;          // sube cada vez que se guarda algo: una respuesta pedida ANTES de guardar se descarta
+  const pedir = (clave, fn, args) => {
+    if (enCurso.has(clave)) return enCurso.get(clave);
+    const gen = generacion;
+    const p = fn(...args).then(v => {
+      if (gen !== generacion) return v;          // llegó tarde: ya se guardó algo después, no la guardo
+      const json = JSON.stringify(v);
+      const antes = memo.get(clave);
+      memo.set(clave, { t: Date.now(), v, json });
+      if (antes && antes.json !== json) window.dispatchEvent(new CustomEvent("datos-nuevos", { detail: clave }));
+      return v;
+    }).finally(() => enCurso.delete(clave));
+    enCurso.set(clave, p);
+    return p;
+  };
+  const borrar = nombres => {
+    generacion++; enCurso.clear();
+    for (const k of [...memo.keys()]) if (nombres.includes("*") || nombres.includes(k.split("|")[0])) memo.delete(k);
+  };
+  const envuelto = {};
+  for (const [nombre, fn] of Object.entries(base)) {
+    if (nombre in VIDA) {
+      envuelto[nombre] = (...args) => {
+        const clave = [nombre, ...args].join("|");
+        const m = memo.get(clave);
+        if (!m) return pedir(clave, fn, args);                     // primera vez: hay que esperar
+        if (Date.now() - m.t >= VIDA[nombre]) pedir(clave, fn, args).catch(() => {});   // viejo: actualizar por detrás
+        return Promise.resolve(structuredClone(m.v));               // copia, para que nadie la modifique
+      };
+    } else if (nombre in INVALIDA) {
+      envuelto[nombre] = async (...args) => { const r = await fn(...args); borrar(INVALIDA[nombre]); return r; };
+    } else envuelto[nombre] = fn;
+  }
+  // Para avisos en vivo (Realtime): marcar algo como viejo desde afuera
+  envuelto.olvidar = (...nombres) => borrar(nombres);
+  // Precarga: al arrancar se piden por detrás los datos de las pestañas
+  envuelto.precargar = () => {
+    const mes = hoy().slice(0, 7);
+    [["socios"], ["planes"], ["accesosHoy"], ["caja", mes], ["ejerciciosPersonalizados"]]
+      .forEach(([n, ...a]) => envuelto[n](...a).catch(() => {}));
+  };
+  return envuelto;
+}
+
+// En modo prueba todo está en el navegador (ya es instantáneo): sin memoria extra
+export const datos = MODO === "nube" ? conMemoria(nube) : { ...demo, olvidar() {}, precargar() {} };

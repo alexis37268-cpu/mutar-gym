@@ -3,7 +3,7 @@
 // Cada pestaña es una función que dibuja su contenido en <main>.
 // =====================================================================
 import qrcode from "./qrcode.mjs";
-import { datos, MODO, hoy, sumarDias, diasEntre, estadoSocio, sha256hex, prepararDemo } from "./datos.js";
+import { datos, MODO, hoy, sumarDias, diasEntre, estadoSocio, sha256hex, prepararDemo, numeroSocio } from "./datos.js";
 
 const $ = (sel, raiz = document) => raiz.querySelector(sel);
 const vista = $("#vista");
@@ -14,20 +14,32 @@ let CFG = null;       // configuración (gimnasio + técnica)
 let SESION = null;    // { nombre, rol }
 let filtroSocios = "todos";
 let mesCaja = hoy().slice(0, 7);
+let busquedaSocios = "";   // se guarda para no perderla si la lista se actualiza sola
+// Turno de dibujo: cada cambio de pestaña suma 1. Si una pantalla termina de
+// cargar y su turno ya no es el actual (el usuario se fue a otra pestaña),
+// no dibuja nada. Así una respuesta lenta no pisa la pestaña nueva.
+let TURNO = 0;
+const vigente = mio => mio === TURNO;
 
 // ---------- utilidades ----------
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const pesos = n => "$" + Number(n || 0).toLocaleString("es-AR", { maximumFractionDigits: 0 });
 const fechaCorta = iso => iso ? iso.slice(8, 10) + "/" + iso.slice(5, 7) : "—";
+const minFechaCarga = () => sumarDias(hoy(), -(CFG.tec.dias_carga_atrasada ?? 7));   // carga atrasada: hasta N días
+const fechaLarga = iso => iso ? iso.slice(8, 10) + "/" + iso.slice(5, 7) + "/" + iso.slice(0, 4) : "—";
+// Al día pero ya usó más clases de las que paga (se muestra en naranja)
+const pasadoDeClases = s => s.clases_por_periodo != null && s.clases_usadas != null && s.clases_usadas > s.clases_por_periodo
+  && ["al_dia", "por_vencer"].includes(estadoSocio(s, CFG.gym.dias_aviso_previo));
 const MESES = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"];
 const ETIQUETA = { al_dia: "Al día", por_vencer: "Por vencer", vencido: "Vencidos", inactivo: "Inactivos" };
-const RESULTADO = { ok: "Entró", vencido: "Cuota vencida", limite_semanal: "Ya usó sus días", inactivo: "Socio inactivo", desconocido: "Tarjeta desconocida" };
+const RESULTADO = { ok: "Entró", pasado_clases: "Entró · pasado de clases", vencido: "Cuota vencida", limite_semanal: "Ya usó sus días", inactivo: "Socio inactivo", desconocido: "Tarjeta desconocida" };
+const ENTRO = a => a.resultado === "ok" || a.resultado === "pasado_clases";   // cuenta como entrada
 
 function aviso(texto) {
   const a = $("#aviso"); a.textContent = texto; a.classList.add("visible");
   clearTimeout(aviso.t); aviso.t = setTimeout(() => a.classList.remove("visible"), 2600);
 }
-function abrir(html) { dlgCuerpo.innerHTML = html; dlg.showModal(); }
+function abrir(html) { dlgCuerpo.innerHTML = html; dlg.showModal(); if (typeof ubicarMusica === "function") ubicarMusica(); }
 function cerrar() { dlg.close(); }
 dlg.addEventListener("click", e => { if (e.target === dlg || e.target.closest("[data-cerrar]")) cerrar(); });
 
@@ -90,16 +102,18 @@ function aplicarMarca() {
 // HOY
 // =====================================================================
 async function vistaHoy() {
+  const mio = TURNO;
   const [socios, accesos, caja] = await Promise.all([datos.socios(), datos.accesosHoy(), datos.caja(hoy().slice(0, 7))]);
+  if (!vigente(mio)) return;
   const cuenta = { vencido: 0, por_vencer: 0, al_dia: 0 };
   socios.forEach(s => { const e = estadoSocio(s, CFG.gym.dias_aviso_previo); if (e in cuenta) cuenta[e]++; });
   const delDia = caja.filter(m => m.fecha === hoy());
   const entra = delDia.filter(m => m.tipo === "ingreso" || m.tipo === "aporte").reduce((a, m) => a + Number(m.monto), 0);
   const sale = delDia.filter(m => m.tipo === "gasto" || m.tipo === "retiro").reduce((a, m) => a + Number(m.monto), 0);
-  const entraron = accesos.filter(a => a.resultado === "ok").length;
+  const entraron = accesos.filter(ENTRO).length;
   // Gente adentro (estimada): socios distintos que entraron dentro del tiempo de permanencia
   const desde = Date.now() - (CFG.gym.minutos_permanencia || 90) * 60000;
-  const adentro = new Set(accesos.filter(a => a.resultado === "ok" && new Date(a.fecha_hora).getTime() >= desde).map(a => a.socio_id)).size;
+  const adentro = new Set(accesos.filter(a => ENTRO(a) && new Date(a.fecha_hora).getTime() >= desde).map(a => a.socio_id)).size;
   const fecha = new Date().toLocaleDateString("es-AR", { weekday: "long", day: "numeric", month: "long", timeZone: "America/Argentina/Buenos_Aires" });
 
   vista.innerHTML = `
@@ -145,13 +159,16 @@ async function vistaHoy() {
 // SOCIOS
 // =====================================================================
 async function vistaSocios() {
+  const mio = TURNO;
   const socios = await datos.socios();
+  if (!vigente(mio)) return;
   const filtros = ["todos", "vencido", "por_vencer", "al_dia", "inactivo"];
 
   vista.innerHTML = `
     <section class="seccion">
       <div class="seccion-cab"><h1>Socios</h1><button class="btn primario" id="nuevo">Nuevo socio</button></div>
-      <input type="search" id="buscar" placeholder="Buscar por nombre o DNI" aria-label="Buscar socio">
+      ${CFG.tec.carga_inicial ? `<p class="nota info">Carga inicial activa: al cargar un socio poné desde cuándo viene y hasta cuándo tiene pagado. Eso no pasa por caja.</p>` : ""}
+      <input type="search" id="buscar" placeholder="Buscar por nombre, DNI o N.º de socio" aria-label="Buscar socio" value="${esc(busquedaSocios)}">
       <div class="filtros" role="group" aria-label="Filtrar">
         ${filtros.map(f => `<button data-f="${f}" aria-pressed="${f === filtroSocios}">${f === "todos" ? "Todos" : ETIQUETA[f]}</button>`).join("")}
       </div>
@@ -159,16 +176,17 @@ async function vistaSocios() {
     </section>`;
 
   const pintar = () => {
-    const q = $("#buscar").value.trim().toLowerCase();
+    busquedaSocios = $("#buscar").value;
+    const q = busquedaSocios.trim().toLowerCase();
     const lista = socios
       .filter(s => filtroSocios === "todos" || estadoSocio(s, CFG.gym.dias_aviso_previo) === filtroSocios)
-      .filter(s => !q || `${s.nombre} ${s.apellido} ${s.dni}`.toLowerCase().includes(q))
+      .filter(s => !q || `${s.nombre} ${s.apellido} ${s.dni} ${numeroSocio(s.numero_socio) || ""}`.toLowerCase().includes(q))
       .sort((a, b) => (a.vence_el || "").localeCompare(b.vence_el || "") || a.apellido.localeCompare(b.apellido));
     $("#lista-socios").innerHTML = lista.length ? `<ul class="lista">${lista.map(s => `
       <li><button class="fila" data-id="${s.id}">
         ${disco(s)}
         <span class="info"><span class="nombre">${esc(s.apellido)}, ${esc(s.nombre)}</span><br>
-          <span class="sub">${textoVence(s)} · ${esc(s.plan_nombre || "Sin plan")}</span></span>
+          <span class="sub">${s.numero_socio ? `N.º ${numeroSocio(s.numero_socio)} · ` : ""}${textoVence(s)} · ${esc(s.plan_nombre || "Sin plan")}${pasadoDeClases(s) ? ` · <span class="naranja">${s.clases_usadas}/${s.clases_por_periodo} clases</span>` : ""}</span></span>
       </button></li>`).join("")}</ul>`
       : `<p class="vacio">${socios.length ? "Nadie coincide con la búsqueda." : "Todavía no hay socios. Tocá «Nuevo socio» para cargar el primero."}</p>`;
     $("#lista-socios").querySelectorAll("[data-id]").forEach(b =>
@@ -187,19 +205,27 @@ async function vistaSocios() {
 
 async function fichaSocio(s) {
   const rutinas = await datos.rutinas(s.id);
+  const actual = rutinas.find(r => r.activa) || null;          // la rutina vigente (una sola)
+  const anteriores = rutinas.filter(r => r !== actual);
   const wsp = linkWhatsapp(s);
+  const num = numeroSocio(s.numero_socio);
   abrir(`
     <div class="dlg-cab">${disco(s)}
-      <div class="info"><h2>${esc(s.nombre)} ${esc(s.apellido)}</h2><p class="sub">${textoVence(s)}</p></div>
+      <div class="info"><h2>${esc(s.nombre)} ${esc(s.apellido)}</h2>
+        <p class="sub">${num ? `Socio N.º ${num} · ` : ""}${textoVence(s)}</p></div>
       <button class="btn chico cerrar" data-cerrar aria-label="Cerrar">Cerrar</button>
     </div>
+    ${pasadoDeClases(s) ? `<p class="nota naranja">Se pasó de clases: lleva ${s.clases_usadas} de ${s.clases_por_periodo} en este período.</p>` : ""}
     <div class="acciones">
       <button class="btn primario" id="cobrar">Cobrar cuota</button>
       ${wsp ? `<a class="btn wsp" href="${wsp}" target="_blank" rel="noopener">WhatsApp</a>` : ""}
       <button class="btn" id="editar">Editar</button>
+      <button class="btn" id="carnet">Imprimir carnet</button>
     </div>
     <dl class="datos">
-      <dt>Plan</dt><dd>${esc(s.plan_nombre || "Sin plan")}</dd>
+      <dt>N.º de socio</dt><dd>${num || "Se asigna al cerrar la carga inicial"}</dd>
+      <dt>Socio desde</dt><dd>${s.socio_desde ? fechaLarga(s.socio_desde) : "—"}</dd>
+      <dt>Plan</dt><dd>${esc(s.plan_nombre || "Sin plan")}${s.clases_por_periodo ? ` · ${s.clases_usadas ?? 0} de ${s.clases_por_periodo} clases usadas` : ""}</dd>
       <dt>DNI</dt><dd>${esc(s.dni || "—")}</dd>
       <dt>Teléfono</dt><dd>${esc(s.telefono || "—")}</dd>
       <dt>PIN</dt><dd id="pin-txt">…</dd>
@@ -208,30 +234,41 @@ async function fichaSocio(s) {
       ${s.notas ? `<dt>Notas</dt><dd>${esc(s.notas)}</dd>` : ""}
     </dl>
     <section class="seccion">
-      <div class="seccion-cab"><h3>Rutinas</h3>
+      <div class="seccion-cab"><h3>Rutina</h3>
         <div class="acciones">
-          ${rutinas.length ? `<button class="btn chico" id="imprimir-todas">Imprimir todas</button>` : ""}
+          ${actual ? `<button class="btn chico" data-imprimir="${actual.id}">Imprimir</button>
+            <button class="btn chico" data-rutina="${actual.id}">Editar</button>` : ""}
           <button class="btn chico" id="nueva-rutina">Nueva rutina</button>
         </div></div>
-      ${rutinas.length ? rutinas.map(r => `
-        <div class="rutina">
-          <div class="seccion-cab"><strong>${esc(r.nombre)}</strong>
-            <div class="acciones"><button class="btn chico" data-imprimir="${r.id}">Imprimir</button>
-              <button class="btn chico" data-rutina="${r.id}">Editar</button></div></div>
-          <ul class="mini-ejs">${r.ejercicios.map(e => `
-            <li>${fotoEj(e.ejercicio_ref, "mini")}<span>${esc(e.ejercicio)}<br><small>${detalleEj(e)}</small></span></li>`).join("")}
-          </ul>
-        </div>`).join("") : `<p class="vacio">Sin rutina cargada.</p>`}
+      ${actual ? resumenRutina(actual) : `<p class="vacio">Sin rutina cargada.</p>`}
+      ${anteriores.length ? `<details class="anteriores"><summary>Rutinas anteriores (${anteriores.length})</summary>
+        <ul class="lista">${anteriores.map(r => `<li class="fila"><span class="info"><span class="nombre">${esc(r.nombre)}</span><br>
+          <span class="sub">${diasDe(r).length} ${diasDe(r).length === 1 ? "día" : "días"} · ${r.ejercicios.length} ejercicios${r.creado_el ? " · del " + fechaCorta(r.creado_el.slice(0, 10)) : ""}</span></span>
+          <button class="btn chico" data-imprimir="${r.id}">Imprimir</button></li>`).join("")}</ul></details>` : ""}
     </section>`);
   textoPin(s).then(t => { const d = $("#pin-txt"); if (d) d.textContent = t; });
   $("#cobrar").onclick = () => formPago(s);
   $("#editar").onclick = () => formSocio(s);
-  $("#nueva-rutina").onclick = () => formRutina({ socio_id: s.id, nombre: "", ejercicios: [] }, s);
+  $("#carnet").onclick = () => imprimirCarnet(s);
+  $("#nueva-rutina").onclick = () => {
+    if (actual && !confirm("La rutina actual queda guardada como «anterior» y el socio pasa a tener la nueva. ¿Seguir?")) return;
+    formRutina({ socio_id: s.id, nombre: "Rutina", ejercicios: [] }, s);
+  };
   dlgCuerpo.querySelectorAll("[data-rutina]").forEach(b =>
     b.onclick = () => formRutina(structuredClone(rutinas.find(r => r.id === Number(b.dataset.rutina))), s));
   dlgCuerpo.querySelectorAll("[data-imprimir]").forEach(b =>
     b.onclick = () => imprimirRutinas(s, rutinas.filter(r => r.id === Number(b.dataset.imprimir))));
-  if (rutinas.length) $("#imprimir-todas").onclick = () => imprimirRutinas(s, rutinas);
+}
+
+// Días que tiene cargados una rutina (ej: [1, 2, 3])
+const diasDe = r => [...new Set(r.ejercicios.map(e => e.dia || 1))].sort((a, b) => a - b);
+// Vista corta de la rutina en la ficha: un bloque por día
+function resumenRutina(r) {
+  return `<div class="rutina-dias">${diasDe(r).map(d => `
+    <div class="rutina"><strong>Día ${d}</strong>
+      <ul class="mini-ejs">${r.ejercicios.filter(e => (e.dia || 1) === d).map(e => `
+        <li>${fotoEj(e.ejercicio_ref, "mini")}<span>${esc(e.ejercicio)}<br><small>${detalleEj(e)}</small></span></li>`).join("")}
+      </ul></div>`).join("")}</div>`;
 }
 
 async function formSocio(s = { activo: true }) {
@@ -256,6 +293,14 @@ async function formSocio(s = { activo: true }) {
           <span class="ayuda">Pasá el llavero nuevo por la puerta y tocá el botón.</span></div>
         <div class="campo"><label for="pin">PIN de entrada</label><input id="pin" inputmode="numeric" pattern="[0-9]{4,6}" placeholder="${s.id ? "Sin cambios" : "Automático"}">
           <span class="ayuda">${s.id ? "Vacío = queda el que tiene." : "Vacío = últimos 4 números del DNI."}</span></div>
+      </div>
+      <div class="dos">
+        <div class="campo"><label for="desde">Socio desde</label>
+          <input id="desde" type="date" value="${esc(s.socio_desde || hoy())}" max="${hoy()}" ${CFG.tec.carga_inicial ? "" : `min="${minFechaCarga()}"`}>
+          <span class="ayuda">${CFG.tec.carga_inicial ? "Fecha en que empezó a venir (sirve para el número de socio)." : "Si lo cargás después, poné el día real del alta."}</span></div>
+        ${CFG.tec.carga_inicial ? `<div class="campo"><label for="vence">Vence el (carga inicial)</label>
+          <input id="vence" type="date" value="${esc(s.vence_el || "")}">
+          <span class="ayuda">Hasta cuándo tiene pagado. No pasa por caja.</span></div>` : ""}
       </div>
       <div class="dos">
         <div class="campo"><label for="apto">Apto médico vence</label><input id="apto" type="date" value="${esc(s.apto_medico_vence)}"></div>
@@ -283,6 +328,7 @@ async function formSocio(s = { activo: true }) {
       plan_id: Number($("#plan").value), nfc_uid: $("#nfc").value.trim().toUpperCase() || null,
       apto_medico_vence: $("#apto").value || null, contacto_emergencia: $("#emerg").value.trim(),
       notas: $("#notas").value.trim(), activo: s.id ? $("#activo").checked : true,
+      socio_desde: $("#desde").value || hoy(),
     };
     try {
       let pin = $("#pin").value.trim();
@@ -291,7 +337,10 @@ async function formSocio(s = { activo: true }) {
         pin = await pinAutomatico(nuevo.dni, await datos.socios(), s.id);
         auto = !!pin;
       }
-      await datos.guardarSocio(nuevo, pin);
+      const id = await datos.guardarSocio(nuevo, pin);
+      // carga inicial: el vencimiento se pone a mano (sin cobro, sin caja)
+      if (CFG.tec.carga_inicial && $("#vence").value && $("#vence").value !== (s.vence_el || ""))
+        await datos.cargarVencimiento(id, $("#vence").value);
       cerrar(); aviso((s.id ? "Cambios guardados" : "Socio guardado") + (auto ? ` · PIN ${pin}` : "")); render();
     } catch (err) { aviso(err.message); }
   };
@@ -317,21 +366,27 @@ async function formPago(s) {
           <select id="comp"><option value="interno">Recibo interno</option><option value="factura_arca">Factura ARCA</option></select></div>
         <div class="campo"><label for="nro">N.º de factura</label><input id="nro" placeholder="Opcional"></div>
       </div>
+      <div class="campo"><label for="fpago">Fecha del cobro</label>
+        <input id="fpago" type="date" value="${hoy()}" max="${hoy()}" min="${sumarDias(hoy(), -(CFG.tec.dias_carga_atrasada ?? 7))}">
+        <span class="ayuda">Si lo anotaron en papel, poné el día en que se cobró (hasta ${CFG.tec.dias_carga_atrasada ?? 7} días atrás).</span></div>
       <p class="ayuda" id="nuevo-vence"></p>
       <button class="btn primario">Registrar pago</button>
     </form>`);
   const calc = () => {
     const p = planes.find(x => x.id === Number($("#plan").value));
-    const desde = s.vence_el && s.vence_el >= hoy() ? sumarDias(s.vence_el, 1) : hoy();
+    const f = $("#fpago").value || hoy();
+    const desde = s.vence_el && s.vence_el >= f ? sumarDias(s.vence_el, 1) : f;
     $("#nuevo-vence").textContent = `Va a quedar al día hasta el ${fechaCorta(sumarDias(desde, p.duracion_dias - 1))}.`;
   };
   $("#plan").onchange = e => { $("#monto").value = e.target.selectedOptions[0].dataset.precio; calc(); };
+  $("#fpago").onchange = calc;
   calc();
   $("#f").onsubmit = async e => {
     e.preventDefault();
     try {
       await datos.registrarPago({ socio_id: s.id, plan_id: Number($("#plan").value), monto: Number($("#monto").value),
-        medio: $("#medio").value, comprobante: $("#comp").value, nro_comprobante: $("#nro").value.trim() || null });
+        medio: $("#medio").value, comprobante: $("#comp").value, nro_comprobante: $("#nro").value.trim() || null,
+        fecha: $("#fpago").value || hoy() });
       cerrar(); aviso("Pago registrado"); render();
     } catch (err) { aviso(err.message); }
   };
@@ -365,16 +420,19 @@ const fotoEj = (ref, clase) => ref
   ? `<span class="par ${clase}">${dibujoEj(ref)}</span>`
   : `<span class="${clase} sin-foto" aria-hidden="true"></span>`;
 const CREDITO = "Ilustraciones: Everkinetic (everkinetic.com), licencia CC BY-SA 4.0";
-const detalleEj = e => [e.series ? `${e.series} × ${e.repeticiones || "–"}` : e.repeticiones, e.peso].filter(Boolean).map(esc).join(" · ");
+const detalleEj = e => esc(e.series ? `${e.series} × ${e.repeticiones || "–"}` : e.repeticiones || "");
 
-async function formRutina(r, s) {
+// Armado de la rutina: primero se elige el DÍA y después se le cargan los ejercicios
+async function formRutina(r, s, diaInicial = 1) {
   await catalogo();
-  const ejs = r.ejercicios.map(e => ({ ...e }));
+  const ejs = r.ejercicios.map(e => ({ ...e, dia: e.dia || 1 }));
+  let dia = diaInicial;
   abrir(`
     <div class="dlg-cab"><h2>Rutina de ${esc(s.nombre)}</h2>
       <button class="btn chico cerrar" data-cerrar type="button">Cancelar</button></div>
     <form id="f">
-      <div class="campo"><label for="rn">Nombre</label><input id="rn" required placeholder="Día 1 – Bíceps y pecho" value="${esc(r.nombre)}"></div>
+      <div class="campo"><label for="rn">Nombre</label><input id="rn" required placeholder="Rutina" value="${esc(r.nombre || "Rutina")}"></div>
+      <div class="filtros dias" role="group" aria-label="Día" id="dias"></div>
       <ul id="ejs" class="ej-lista"></ul>
       <div class="acciones">
         <button type="button" class="btn" id="elegir">Elegir del catálogo</button>
@@ -385,24 +443,34 @@ async function formRutina(r, s) {
     </form>`);
 
   const lista = $("#ejs");
+  const pintarDias = () => {
+    // se muestran los días que tienen algo + uno más vacío (hasta 6)
+    const hasta = Math.min(6, Math.max(dia, ...ejs.map(e => e.dia), 0) + 1);
+    $("#dias").innerHTML = Array.from({ length: hasta }, (_, i) => i + 1).map(d => {
+      const n = ejs.filter(e => e.dia === d).length;
+      return `<button type="button" data-dia="${d}" aria-pressed="${d === dia}">Día ${d}${n ? ` <small>(${n})</small>` : ""}</button>`;
+    }).join("");
+  };
   const pintar = () => {
-    lista.innerHTML = ejs.length ? ejs.map((e, i) => `
+    pintarDias();
+    const delDia = ejs.map((e, i) => [e, i]).filter(([e]) => e.dia === dia);
+    lista.innerHTML = delDia.length ? delDia.map(([e, i]) => `
       <li class="ej-item" data-i="${i}">
         ${fotoEj(e.ejercicio_ref, "ej-foto")}
         <div class="ej-datos">
           <input data-k="ejercicio" value="${esc(e.ejercicio)}" aria-label="Ejercicio" placeholder="Ejercicio">
-          <div class="ej-nums">
+          <div class="ej-nums dos-nums">
             <input data-k="series" inputmode="numeric" value="${esc(e.series)}" placeholder="Series" aria-label="Series">
-            <input data-k="repeticiones" value="${esc(e.repeticiones)}" placeholder="Reps" aria-label="Repeticiones">
-            <input data-k="peso" value="${esc(e.peso)}" placeholder="Peso" aria-label="Peso">
+            <input data-k="repeticiones" value="${esc(e.repeticiones)}" placeholder="Repeticiones" aria-label="Repeticiones">
           </div>
         </div>
         <div class="ej-mover">
           <button type="button" class="btn chico" data-subir aria-label="Subir">↑</button>
           <button type="button" class="btn chico" data-quitar aria-label="Quitar">×</button>
         </div>
-      </li>`).join("") : `<li class="vacio">Tocá «Elegir del catálogo» para sumar ejercicios con dibujo.</li>`;
+      </li>`).join("") : `<li class="vacio">Día ${dia} sin ejercicios. Tocá «Elegir del catálogo» para sumarle.</li>`;
   };
+  $("#dias").onclick = e => { const b = e.target.closest("[data-dia]"); if (b) { dia = Number(b.dataset.dia); pintar(); } };
   lista.addEventListener("input", e => {
     const li = e.target.closest("[data-i]"); if (!li) return;
     const k = e.target.dataset.k; ejs[li.dataset.i][k] = k === "series" ? (e.target.value ? Number(e.target.value) : null) : e.target.value;
@@ -411,33 +479,40 @@ async function formRutina(r, s) {
     const li = e.target.closest("[data-i]"); if (!li) return;
     const i = Number(li.dataset.i);
     if (e.target.closest("[data-quitar]")) { ejs.splice(i, 1); pintar(); }
-    if (e.target.closest("[data-subir]") && i > 0) { [ejs[i - 1], ejs[i]] = [ejs[i], ejs[i - 1]]; pintar(); }
+    if (e.target.closest("[data-subir]")) {
+      // sube dentro del mismo día: se intercambia con el ejercicio anterior de ese día
+      const ant = ejs.map((x, k) => [x, k]).filter(([x, k]) => x.dia === dia && k < i).pop();
+      if (ant) { const k = ant[1]; [ejs[k], ejs[i]] = [ejs[i], ejs[k]]; pintar(); }
+    }
   });
   pintar();
 
-  $("#manual").onclick = () => { ejs.push({ ejercicio: "", series: 3, repeticiones: "12", peso: "" }); pintar(); lista.lastElementChild.querySelector("input").focus(); };
-  $("#elegir").onclick = () => elegirEjercicios(r, s, ejs, $("#rn").value);
+  $("#manual").onclick = () => { ejs.push({ ejercicio: "", series: 3, repeticiones: "12", dia }); pintar(); lista.lastElementChild.querySelector("input").focus(); };
+  $("#elegir").onclick = () => elegirEjercicios(r, s, ejs, $("#rn").value, dia);
   if (r.id) $("#borrar").onclick = async () => {
     if (!confirm("¿Borrar esta rutina?")) return;
     await datos.borrarRutina(r.id); aviso("Rutina borrada"); fichaSocio(s);
   };
   $("#f").onsubmit = async e => {
     e.preventDefault();
-    r.nombre = $("#rn").value.trim();
-    r.ejercicios = ejs.filter(x => (x.ejercicio || "").trim()).map(({ ejercicio, series, repeticiones, peso, ejercicio_ref }) =>
-      ({ ejercicio: ejercicio.trim(), series, repeticiones, peso, ejercicio_ref: ejercicio_ref || null }));
+    r.nombre = $("#rn").value.trim() || "Rutina";
+    // se guarda ordenada por día, respetando el orden dentro de cada día
+    r.ejercicios = ejs.filter(x => (x.ejercicio || "").trim())
+      .map((x, k) => [x, k]).sort((a, b) => a[0].dia - b[0].dia || a[1] - b[1]).map(([x]) => x)
+      .map(({ ejercicio, series, repeticiones, ejercicio_ref, dia }) =>
+        ({ ejercicio: ejercicio.trim(), series, repeticiones, ejercicio_ref: ejercicio_ref || null, dia }));
     try { await datos.guardarRutina(r); aviso("Rutina guardada"); fichaSocio(s); }
     catch (err) { aviso(err.message); }
   };
 }
 
 // Grilla de fotos para elegir ejercicios (se pueden tocar varios seguidos)
-async function elegirEjercicios(r, s, ejs, nombreRutina) {
+async function elegirEjercicios(r, s, ejs, nombreRutina, dia = 1) {
   const cat = await catalogo();
   const grupos = ["Todos", ...new Set(cat.map(e => e.g)), "Ocultos"];
   let grupo = elegirEjercicios.grupo || "Todos";
   abrir(`
-    <div class="dlg-cab"><h2>Elegir ejercicios</h2>
+    <div class="dlg-cab"><h2>Ejercicios para el día ${dia}</h2>
       <button class="btn primario chico cerrar" id="listo" type="button">Listo (<span id="cuenta">0</span>)</button></div>
     <input type="search" id="q" placeholder="Buscar: sentadilla, curl, press, bíceps…" aria-label="Buscar ejercicio">
     <div class="filtros" role="group" aria-label="Grupo muscular">
@@ -467,20 +542,20 @@ async function elegirEjercicios(r, s, ejs, nombreRutina) {
   });
   const agregar = t => {
     const ej = POR_ID[t.dataset.id];
-    ejs.push({ ejercicio: ej.n, series: 3, repeticiones: "12", peso: "", ejercicio_ref: refDe(ej) });
+    ejs.push({ ejercicio: ej.n, series: 3, repeticiones: "12", ejercicio_ref: refDe(ej), dia });
     sumados++; $("#cuenta").textContent = sumados;
     t.classList.add("sumado"); setTimeout(() => t.classList.remove("sumado"), 600);
   };
   $("#grilla").addEventListener("click", e => {
     const ed = e.target.closest("[data-editar]");
-    if (ed) return editarEjercicio(POR_ID[ed.dataset.editar], () => elegirEjercicios(r, s, ejs, nombreRutina));
+    if (ed) return editarEjercicio(POR_ID[ed.dataset.editar], () => elegirEjercicios(r, s, ejs, nombreRutina, dia));
     const t = e.target.closest("[data-id]"); if (t) agregar(t);
   });
   $("#grilla").addEventListener("keydown", e => {
     const t = e.target.closest(".tarjeta-ej");
     if (t && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); agregar(t); }
   });
-  $("#listo").onclick = () => formRutina({ ...r, nombre: nombreRutina, ejercicios: ejs }, s);
+  $("#listo").onclick = () => formRutina({ ...r, nombre: nombreRutina, ejercicios: ejs }, s, dia);
   pintar();
 }
 
@@ -516,126 +591,264 @@ function editarEjercicio(e, volver) {
   };
 }
 
-// ---------- impresión (impresora o "Guardar como PDF") ----------
+// ---------- impresión de rutinas (impresora o "Guardar como PDF") ----------
+// Una hoja A4 por rutina, con UNA COLUMNA POR DÍA y los ejercicios agrupados
+// por músculo. Con 1 a 3 días la hoja va vertical; con 4 o más, apaisada.
+const ORDEN_GRUPOS = ["Pecho", "Espalda", "Hombros", "Bíceps", "Tríceps", "Antebrazos", "Piernas", "Glúteos", "Gemelos", "Abdominales", "Otros"];
 async function imprimirRutinas(s, rutinas) {
   await catalogo().catch(() => {});
   const fecha = new Date().toLocaleDateString("es-AR", { timeZone: "America/Argentina/Buenos_Aires" });
-  const ORDEN = ["Pecho", "Espalda", "Hombros", "Bíceps", "Tríceps", "Antebrazos", "Piernas", "Glúteos", "Gemelos", "Abdominales", "Otros"];
   const grupoDe = e => (e.ejercicio_ref && POR_ID[e.ejercicio_ref.replace(/^f:/, "")]?.g) || "Otros";
+  const num = numeroSocio(s.numero_socio);
 
-  // Calcula columnas y tamaño de dibujo para que TODA la rutina entre en una hoja A4
-  // (alto útil ≈ 273 mm: 297 menos márgenes; ~24 mm de encabezado, ~9 mm por título de grupo)
-  const medidas = (grupos, n) => {
-    // punto de partida; después se ajusta midiendo la hoja real
-    const cols = n <= 4 ? 2 : n <= 12 ? 3 : 4;
-    const img = n <= 4 ? 62 : n <= 8 ? 48 : 40;
-    const letra = { 2: 12, 3: 10.5, 4: 9.5 }[cols];
-    return `--cols:${cols};--img:${img.toFixed(1)}mm;--letra:${letra}pt`;
-  };
-
-  let hoja = document.getElementById("impresion");
-  if (!hoja) { hoja = document.createElement("div"); hoja.id = "impresion"; document.body.appendChild(hoja); }
+  const hoja = hojaImpresion();
   hoja.innerHTML = rutinas.map(r => {
-    const porGrupo = {};
-    r.ejercicios.forEach(e => { (porGrupo[grupoDe(e)] ||= []).push(e); });
-    const grupos = Object.entries(porGrupo).sort((a, b) => ORDEN.indexOf(a[0]) - ORDEN.indexOf(b[0]));
-    let i = 0;
+    const dias = diasDe(r);
+    const apaisada = dias.length >= 4;
+    // si hay pocos días, cada columna se parte en sub-columnas para aprovechar la hoja
+    const sub = dias.length === 1 ? 3 : dias.length === 2 ? 2 : 1;
     return `
-    <section class="imp-hoja" style="${medidas(grupos, r.ejercicios.length)}">
+    <section class="imp-hoja ${apaisada ? "apaisada" : ""}" style="--dias:${dias.length};--sub:${sub};--img:26mm;--letra:10pt">
      <div class="imp-contenido">
       <header class="imp-cab">
         <img src="${esc(CFG.gym.logo_url || "logo-192.png")}" alt="">
-        <div><h1>${esc(s.nombre)} ${esc(s.apellido)}</h1><p>${esc(CFG.gym.nombre)} · ${fecha}</p></div>
+        <div><h1>${esc(s.nombre)} ${esc(s.apellido)}</h1><p>${esc(CFG.gym.nombre)}${num ? ` · Socio N.º ${num}` : ""} · ${fecha}</p></div>
         <h2>${esc(r.nombre)}</h2>
       </header>
-      <div class="imp-flujo">${grupos.map(([g, lista]) => `
-        <h3 class="imp-grupo">${esc(g)}</h3>${lista.map(e => `
-        <div class="imp-ej">
-          ${e.ejercicio_ref ? `<div class="par">${dibujoEj(e.ejercicio_ref).replaceAll(' loading="lazy"', "")}</div>` : `<div class="imp-sin-foto"></div>`}
-          <strong>${++i}. ${esc(e.ejercicio)}</strong>
-          <span>${detalleEj(e) || "&nbsp;"}</span>
-        </div>`).join("")}`).join("")}
+      <div class="imp-dias">${dias.map(d => {
+        const porGrupo = {};
+        r.ejercicios.filter(e => (e.dia || 1) === d).forEach(e => { (porGrupo[grupoDe(e)] ||= []).push(e); });
+        const grupos = Object.entries(porGrupo).sort((a, b) => ORDEN_GRUPOS.indexOf(a[0]) - ORDEN_GRUPOS.indexOf(b[0]));
+        return `
+        <div class="imp-dia">
+          <h2 class="imp-dia-tit">Día ${d}</h2>
+          <div class="imp-flujo">${grupos.map(([g, lista]) => `
+            <h3 class="imp-grupo">${esc(g)}</h3>${lista.map(e => `
+            <div class="imp-ej">
+              ${e.ejercicio_ref ? `<div class="par">${dibujoEj(e.ejercicio_ref).replaceAll(' loading="lazy"', "")}</div>` : ""}
+              <strong>${esc(e.ejercicio)}</strong>
+              ${detalleEj(e) ? `<span>${detalleEj(e)}</span>` : ""}
+            </div>`).join("")}`).join("")}
+          </div>
+        </div>`;
+      }).join("")}
       </div>
      </div>
       <footer class="imp-pie">${CREDITO}</footer>
     </section>`;
   }).join("");
-  // esperar a que carguen los dibujos antes de medir e imprimir
-  await Promise.all([...hoja.querySelectorAll("img")].map(i => i.complete ? null : new Promise(ok => { i.onload = i.onerror = ok; })));
+  await esperarImagenes(hoja);
 
-  // Medir cada hoja fuera de pantalla y achicar hasta que entre en el A4.
-  // Primero se achican los dibujos; si llegan al mínimo, se suma una columna.
+  // Medir fuera de pantalla y achicar dibujos y letra hasta que entre en la hoja
   hoja.classList.add("midiendo");
   const mm = 96 / 25.4;   // px por mm
   for (const h of hoja.querySelectorAll(".imp-hoja")) {
-    let cols = Number(h.style.getPropertyValue("--cols"));
-    let img = parseFloat(h.style.getPropertyValue("--img"));
-    for (let k = 0; k < 80 && h.querySelector(".imp-contenido").scrollHeight > 262 * mm; k++) {
-      if (img > 20) img -= 2;
-      else if (cols < 5) { cols++; img = 30; h.style.setProperty("--letra", { 3: 10.5, 4: 9.5, 5: 8.5 }[cols] + "pt"); }
-      else if (img > 12) img -= 1;
+    const apaisada = h.classList.contains("apaisada");
+    h.style.width = (apaisada ? 273 : 186) + "mm";
+    const alto = (apaisada ? 176 : 262) * mm;
+    let img = 26, letra = 10;
+    for (let k = 0; k < 60 && h.querySelector(".imp-contenido").scrollHeight > alto; k++) {
+      if (img > 12) img -= 1.5;
+      else if (letra > 7) letra -= .5;
       else break;
-      h.style.setProperty("--cols", cols);
       h.style.setProperty("--img", img + "mm");
+      h.style.setProperty("--letra", letra + "pt");
     }
+    h.style.width = "";
   }
   hoja.classList.remove("midiendo");
+  imprimirHoja();
+}
 
+// Contenedor de impresión (rutinas y carnets usan el mismo)
+function hojaImpresion() {
+  let hoja = document.getElementById("impresion");
+  if (!hoja) { hoja = document.createElement("div"); hoja.id = "impresion"; document.body.appendChild(hoja); }
+  return hoja;
+}
+const esperarImagenes = raiz => Promise.all([...raiz.querySelectorAll("img")].map(i => i.complete ? null : new Promise(ok => { i.onload = i.onerror = ok; })));
+function imprimirHoja() {
   if (window.Android && window.Android.imprimir) window.Android.imprimir();   // dentro de la APK
   else window.print();
+}
+
+// ---------- carnet del socio (A4, tamaño tarjeta para recortar) ----------
+async function imprimirCarnet(s) {
+  const pin = await textoPin(s);
+  const num = numeroSocio(s.numero_socio);
+  const hoja = hojaImpresion();
+  hoja.innerHTML = `
+    <section class="imp-hoja carnet-hoja">
+      <div class="carnet">
+        <div class="carnet-cab"><img src="${esc(CFG.gym.logo_url || "logo-192.png")}" alt=""><strong>${esc(CFG.gym.nombre)}</strong></div>
+        <div class="carnet-nombre">${esc(s.nombre)} ${esc(s.apellido)}</div>
+        <div class="carnet-num">${num ? `Socio N.º ${num}` : "Socio"}</div>
+        <dl>
+          <dt>PIN de entrada</dt><dd>${/^\d/.test(pin) ? esc(pin.split(" ")[0]) : "Pedilo en recepción"}</dd>
+          <dt>Plan</dt><dd>${esc(s.plan_nombre || "—")}</dd>
+          <dt>Vence el</dt><dd>${s.vence_el ? fechaLarga(s.vence_el) : "—"}</dd>
+          ${s.socio_desde ? `<dt>Socio desde</dt><dd>${new Date(s.socio_desde + "T12:00:00").getFullYear()}</dd>` : ""}
+        </dl>
+        <div class="carnet-pie">Guardalo · Ingresá con tu PIN o tu llavero</div>
+      </div>
+      <p class="carnet-ayuda">✂ Recortar por la línea punteada</p>
+    </section>`;
+  await esperarImagenes(hoja);
+  imprimirHoja();
 }
 
 // =====================================================================
 // CAJA
 // =====================================================================
+// Porciones de la torta: lo grande separado y lo chico junto
+const PORCIONES = [
+  { k: "cuotas",  nombre: "Cuotas",          color: "#2E9E5B", es: m => m.tipo === "ingreso" && m.categoria === "Cuota" },
+  { k: "otros",   nombre: "Otros ingresos",  color: "#1F5FBF", es: m => m.tipo === "ingreso" && m.categoria !== "Cuota" },
+  { k: "gastos",  nombre: "Gastos",          color: "#D7263D", es: m => m.tipo === "gasto" },
+  { k: "socios",  nombre: "Aportes y retiros", color: "#8A6FB0", es: m => m.tipo === "aporte" || m.tipo === "retiro" },
+];
+let filtroCaja = null;   // porción tocada en la torta (filtra la lista)
+
+// Torta en SVG: cada porción es un arco; se toca para filtrar
+function torta(partes) {
+  const total = partes.reduce((a, p) => a + p.monto, 0);
+  if (!total) return `<div class="torta-vacia">Sin movimientos</div>`;
+  const R = 90, r = 52, C = 100;   // radio externo, hueco del medio, centro
+  let ang = -Math.PI / 2;
+  const punto = (rad, a) => `${(C + rad * Math.cos(a)).toFixed(2)} ${(C + rad * Math.sin(a)).toFixed(2)}`;
+  const arcos = partes.filter(p => p.monto > 0).map(p => {
+    const a0 = ang, a1 = ang + (p.monto / total) * Math.PI * 2; ang = a1;
+    const grande = a1 - a0 > Math.PI ? 1 : 0;
+    const d = a1 - a0 >= Math.PI * 2 - 1e-6
+      ? `M ${punto(R, a0)} A ${R} ${R} 0 1 1 ${punto(R, a0 + Math.PI)} A ${R} ${R} 0 1 1 ${punto(R, a0)} M ${punto(r, a0)} A ${r} ${r} 0 1 0 ${punto(r, a0 + Math.PI)} A ${r} ${r} 0 1 0 ${punto(r, a0)} Z`
+      : `M ${punto(R, a0)} A ${R} ${R} 0 ${grande} 1 ${punto(R, a1)} L ${punto(r, a1)} A ${r} ${r} 0 ${grande} 0 ${punto(r, a0)} Z`;
+    const pct = Math.round(p.monto / total * 100);
+    return `<path d="${d}" fill="${p.color}" data-porcion="${p.k}" class="${filtroCaja && filtroCaja !== p.k ? "apagada" : ""}"
+      fill-rule="evenodd" tabindex="0" role="button" aria-label="${p.nombre}: ${pesos(p.monto)} (${pct}%)"><title>${p.nombre}: ${pesos(p.monto)} (${pct}%)</title></path>`;
+  }).join("");
+  return `<svg viewBox="0 0 200 200" class="torta" aria-label="Cómo se movió la plata en el mes">${arcos}
+    <text x="100" y="96" text-anchor="middle" class="torta-centro-txt">Movimiento</text>
+    <text x="100" y="116" text-anchor="middle" class="torta-centro-num">${pesos(total)}</text></svg>`;
+}
+
+// Flecha comparando con el mes anterior
+function comparar(actual, anterior, subirEsBueno = true) {
+  if (!anterior) return `<small class="var">sin datos del mes anterior</small>`;
+  const dif = actual - anterior, pct = Math.round(Math.abs(dif) / Math.abs(anterior) * 100);
+  if (!dif) return `<small class="var">igual que el mes anterior</small>`;
+  const bueno = (dif > 0) === subirEsBueno;
+  return `<small class="var ${bueno ? "bien" : "mal"}">${dif > 0 ? "▲" : "▼"} ${pct}% vs. mes anterior</small>`;
+}
+
 async function vistaCaja() {
-  const movs = await datos.caja(mesCaja);
-  const suma = f => movs.filter(f).reduce((a, m) => a + Number(m.monto), 0);
-  const ingresos = suma(m => m.tipo === "ingreso");
-  const gastos = suma(m => m.tipo === "gasto");
-  const facturado = suma(m => m.tipo === "ingreso" && m.comprobante === "factura_arca");
+  const mio = TURNO;
   const [anio, mes] = mesCaja.split("-").map(Number);
+  const mesAnt = new Date(Date.UTC(anio, mes - 2, 1)).toISOString().slice(0, 7);
+  const [movs, movsAnt] = await Promise.all([datos.caja(mesCaja), datos.caja(mesAnt).catch(() => [])]);
+  if (!vigente(mio)) return;
+  const suma = (lista, f) => lista.filter(f).reduce((a, m) => a + Number(m.monto), 0);
+  const ingresos = suma(movs, m => m.tipo === "ingreso"), gastos = suma(movs, m => m.tipo === "gasto");
+  const ingAnt = suma(movsAnt, m => m.tipo === "ingreso"), gasAnt = suma(movsAnt, m => m.tipo === "gasto");
+  const facturado = suma(movs, m => m.tipo === "ingreso" && m.comprobante === "factura_arca");
+  const partes = PORCIONES.map(p => ({ ...p, monto: suma(movs, p.es) }));
+  const total = partes.reduce((a, p) => a + p.monto, 0);
   const signo = { ingreso: "+", aporte: "+", gasto: "−", retiro: "−" };
+  const resultado = ingresos - gastos;
+  const lista = filtroCaja ? movs.filter(PORCIONES.find(p => p.k === filtroCaja).es) : movs;
 
   vista.innerHTML = `
     <section class="seccion">
-      <div class="seccion-cab"><h1>Caja</h1><button class="btn primario" id="anotar">Anotar movimiento</button></div>
+      <div class="seccion-cab"><h1>Caja</h1>
+        <div class="acciones">
+          <button class="btn" id="excel">Descargar Excel</button>
+          ${CFG.gym.link_planilla ? `<a class="btn" href="${esc(CFG.gym.link_planilla)}" target="_blank" rel="noopener">Planilla de Google</a>` : ""}
+          <button class="btn primario" id="anotar">Anotar movimiento</button>
+        </div></div>
       <div class="mes">
         <button class="btn chico" id="ant" aria-label="Mes anterior">‹</button>
         <h2>${MESES[mes - 1]} ${anio}</h2>
         <button class="btn chico" id="sig" aria-label="Mes siguiente" ${mesCaja >= hoy().slice(0, 7) ? "disabled" : ""}>›</button>
       </div>
       <div class="balance">
-        <div><span>Ingresos</span><strong>${pesos(ingresos)}</strong></div>
-        <div><span>Gastos</span><strong>${pesos(gastos)}</strong></div>
-        <div><span>Resultado</span><strong>${pesos(ingresos - gastos)}</strong></div>
+        <div><span>Ingresos</span><strong>${pesos(ingresos)}</strong>${comparar(ingresos, ingAnt, true)}</div>
+        <div><span>Gastos</span><strong>${pesos(gastos)}</strong>${comparar(gastos, gasAnt, false)}</div>
+        <div><span>Resultado</span><strong class="${resultado < 0 ? "negativo" : "positivo"}">${pesos(resultado)}</strong>${comparar(resultado, ingAnt - gasAnt, true)}</div>
       </div>
-      <p class="desglose">Con factura ARCA: ${pesos(facturado)} · Con recibo interno: ${pesos(ingresos - facturado)}
-        ${suma(m => m.tipo === "aporte") ? ` · Aportes: ${pesos(suma(m => m.tipo === "aporte"))}` : ""}
-        ${suma(m => m.tipo === "retiro") ? ` · Retiros: ${pesos(suma(m => m.tipo === "retiro"))}` : ""}</p>
+      <div class="torta-caja">
+        ${torta(partes)}
+        <ul class="leyenda">${partes.map(p => `
+          <li><button data-porcion="${p.k}" aria-pressed="${filtroCaja === p.k}" ${p.monto ? "" : "disabled"}>
+            <span class="muestra" style="background:${p.color}"></span>
+            <span class="ley-nombre">${p.nombre}</span>
+            <span class="ley-monto">${pesos(p.monto)}</span>
+            <span class="ley-pct">${total ? Math.round(p.monto / total * 100) : 0}%</span>
+          </button></li>`).join("")}</ul>
+      </div>
+      <p class="desglose">Con factura ARCA: ${pesos(facturado)} · Con recibo interno: ${pesos(ingresos - facturado)}</p>
     </section>
     <section class="seccion">
-      <h2>Movimientos</h2>
-      ${movs.length ? `<ul class="lista">${movs.map(m => `
+      <div class="seccion-cab"><h2>Movimientos${filtroCaja ? `: ${PORCIONES.find(p => p.k === filtroCaja).nombre}` : ""}</h2>
+        ${filtroCaja ? `<button class="btn chico" id="ver-todos">Ver todos</button>` : ""}</div>
+      ${lista.length ? `<ul class="lista">${lista.map(m => {
+        const cargado = m.creado_el ? new Date(m.creado_el).toLocaleDateString("en-CA", { timeZone: "America/Argentina/Buenos_Aires" }) : m.fecha;
+        return `
         <li class="fila">
           <span class="hora">${fechaCorta(m.fecha)}</span>
           <span class="info"><span class="nombre">${esc(m.categoria)}</span><br>
-            <span class="sub">${esc(m.descripcion || "")}${m.comprobante === "factura_arca" ? " · Factura" : ""}</span></span>
+            <span class="sub">${esc(m.descripcion || "")}${m.comprobante === "factura_arca" ? " · Factura" : ""}${cargado !== m.fecha ? ` · cargado el ${fechaCorta(cargado)}` : ""}</span></span>
           <span class="monto ${m.tipo}">${signo[m.tipo]}${pesos(m.monto)}</span>
           ${m.pago_id ? "" : `<button class="btn chico" data-borrar="${m.id}" aria-label="Borrar movimiento">×</button>`}
-        </li>`).join("")}</ul>`
-      : `<p class="vacio">No hay movimientos este mes. Las cuotas cobradas se anotan solas; los gastos y otras ventas se cargan con «Anotar movimiento».</p>`}
+        </li>`; }).join("")}</ul>`
+      : `<p class="vacio">No hay movimientos ${filtroCaja ? "de este tipo " : ""}este mes. Las cuotas cobradas se anotan solas; los gastos y otras ventas se cargan con «Anotar movimiento».</p>`}
     </section>`;
 
-  const mover = n => { const d = new Date(Date.UTC(anio, mes - 1 + n, 1)); mesCaja = d.toISOString().slice(0, 7); vistaCaja(); };
+  const mover = n => { const d = new Date(Date.UTC(anio, mes - 1 + n, 1)); mesCaja = d.toISOString().slice(0, 7); filtroCaja = null; vistaCaja(); };
   $("#ant").onclick = () => mover(-1);
   $("#sig").onclick = () => mover(1);
   $("#anotar").onclick = formMovimiento;
+  $("#excel").onclick = () => descargarExcel(movs, `${MESES[mes - 1]} ${anio}`).catch(err => aviso(err.message));
+  // tocar una porción (o su fila en la leyenda) filtra la lista; tocarla otra vez la saca
+  const elegir = k => { filtroCaja = filtroCaja === k ? null : k; vistaCaja(); };
+  vista.querySelectorAll("[data-porcion]").forEach(el => {
+    el.addEventListener("click", () => elegir(el.dataset.porcion));
+    el.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); elegir(el.dataset.porcion); } });
+  });
+  if (filtroCaja) $("#ver-todos").onclick = () => elegir(filtroCaja);
   vista.querySelectorAll("[data-borrar]").forEach(b => b.onclick = async () => {
     if (!confirm("¿Borrar este movimiento?")) return;
     try { await datos.borrarMovimiento(Number(b.dataset.borrar)); aviso("Movimiento borrado"); vistaCaja(); }
     catch (err) { aviso(err.message); }
   });
+}
+
+// Excel del mes: hoja "Resumen" + hoja "Movimientos" (librería SheetJS)
+async function descargarExcel(movs, titulo) {
+  aviso("Armando el Excel…");
+  const XLSX = await import("https://cdn.jsdelivr.net/npm/xlsx@0.18.5/+esm");
+  const TIPO = { ingreso: "Ingreso", gasto: "Gasto", aporte: "Aporte", retiro: "Retiro" };
+  const filas = [...movs].sort((a, b) => a.fecha.localeCompare(b.fecha) || a.id - b.id).map(m => ({
+    "Fecha": m.fecha.split("-").reverse().join("/"),
+    "Tipo": TIPO[m.tipo], "Categoría": m.categoria, "Detalle": m.descripcion || "",
+    "Medio": m.medio || "", "Comprobante": m.comprobante === "factura_arca" ? "Factura ARCA" : "Interno",
+    "Monto": (m.tipo === "gasto" || m.tipo === "retiro" ? -1 : 1) * Number(m.monto),
+    "Cargado el": m.creado_el ? new Date(m.creado_el).toLocaleString("es-AR", { timeZone: "America/Argentina/Buenos_Aires" }) : "",
+  }));
+  const suma = f => movs.filter(f).reduce((a, m) => a + Number(m.monto), 0);
+  const resumen = [
+    ["Caja de " + titulo, ""], ["", ""],
+    ...PORCIONES.map(p => [p.nombre, suma(p.es)]),
+    ["", ""],
+    ["Ingresos", suma(m => m.tipo === "ingreso")], ["Gastos", suma(m => m.tipo === "gasto")],
+    ["Resultado (ingresos − gastos)", suma(m => m.tipo === "ingreso") - suma(m => m.tipo === "gasto")],
+    ["Con factura ARCA", suma(m => m.tipo === "ingreso" && m.comprobante === "factura_arca")],
+  ];
+  const libro = XLSX.utils.book_new();
+  const h1 = XLSX.utils.aoa_to_sheet(resumen); h1["!cols"] = [{ wch: 30 }, { wch: 14 }];
+  const h2 = XLSX.utils.json_to_sheet(filas);
+  h2["!cols"] = [{ wch: 11 }, { wch: 9 }, { wch: 16 }, { wch: 34 }, { wch: 13 }, { wch: 13 }, { wch: 12 }, { wch: 20 }];
+  XLSX.utils.book_append_sheet(libro, h1, "Resumen");
+  XLSX.utils.book_append_sheet(libro, h2, "Movimientos");
+  XLSX.writeFile(libro, `caja-${CFG.gym.nombre.replace(/\W+/g, "-").toLowerCase()}-${titulo.replace(" ", "-").toLowerCase()}.xlsx`);
 }
 
 function formMovimiento() {
@@ -653,7 +866,7 @@ function formMovimiento() {
         <div class="campo"><label for="monto">Monto</label><input id="monto" type="number" min="1" step="1" required></div>
       </div>
       <div class="dos">
-        <div class="campo"><label for="fecha">Fecha</label><input id="fecha" type="date" value="${hoy()}" max="${hoy()}"></div>
+        <div class="campo"><label for="fecha">Fecha</label><input id="fecha" type="date" value="${hoy()}" max="${hoy()}" ${CFG.tec.carga_inicial ? "" : `min="${minFechaCarga()}"`}></div>
         <div class="campo"><label for="medio">Medio</label>
           <select id="medio"><option value="efectivo">Efectivo</option><option value="transferencia">Transferencia</option><option value="mercadopago">Mercado Pago</option><option value="tarjeta">Tarjeta</option></select></div>
       </div>
@@ -682,7 +895,9 @@ function formMovimiento() {
 // AJUSTES
 // =====================================================================
 async function vistaAjustes() {
+  const mio = TURNO;
   const planes = await datos.planes();
+  if (!vigente(mio)) return;
   const g = CFG.gym, t = CFG.tec;
   const esTecnico = SESION.rol === "tecnico";
 
@@ -712,7 +927,7 @@ async function vistaAjustes() {
       <ul class="lista">${planes.map(p => `
         <li><button class="fila" data-plan="${p.id}">
           <span class="info"><span class="nombre">${esc(p.nombre)}</span>${p.activo ? "" : " (no se ofrece)"}<br>
-            <span class="sub">${p.duracion_dias} días${p.dias_por_semana ? ` · ${p.dias_por_semana} por semana` : " · libre"} · ${p.link_pago ? "con link de pago" : "sin link de pago"}</span></span>
+            <span class="sub">${p.duracion_dias} días${p.clases_por_periodo ? ` · ${p.clases_por_periodo} clases` : " · libre"} · ${p.link_pago ? "con link de pago" : "sin link de pago"}</span></span>
           <span class="monto">${pesos(p.precio)}</span>
         </button></li>`).join("")}</ul>
     </section>
@@ -730,6 +945,41 @@ async function vistaAjustes() {
         ${esTecnico ? `<button class="btn">Guardar instalación</button>` : ""}
       </form>
     </section>
+
+    ${esTecnico ? `
+    <section class="seccion">
+      <h2>Carga inicial</h2>
+      ${t.carga_inicial ? `<p class="nota info">Está ACTIVA: al cargar un socio se puede poner su fecha de alta y hasta cuándo tiene pagado, sin pasar por caja. Los números de socio se asignan al cerrarla.</p>
+        <p class="ayuda">Cuando la dueña termine de cargar a todos los socios que ya venían, cerrala: se numeran por antigüedad (el más viejo = N.º 0001) y desde ahí cada socio nuevo toma el siguiente número.</p>
+        <div class="acciones"><button class="btn primario" id="cerrar-carga">Cerrar carga inicial y numerar socios</button></div>`
+      : `<p class="ayuda">Cerrada. Los cobros y movimientos se pueden cargar hasta ${t.dias_carga_atrasada ?? 7} días atrás.</p>`}
+    </section>
+
+    <section class="seccion">
+      <h2>Usuarios</h2>
+      <p class="ayuda">Modo simple: botones grandes (nuevo socio, cobrar, quién entró). Modo completo: todo, con caja y ajustes.</p>
+      <ul class="lista" id="usuarios"><li class="fila"><span class="sub">Cargando…</span></li></ul>
+    </section>
+
+    <section class="seccion">
+      <h2>Planilla de Google</h2>
+      <p class="ayuda">La planilla del Gmail del gimnasio trae la caja todas las noches con una clave de solo lectura. Los pasos están en el repo, en <strong>planilla-google/LEEME.md</strong>.</p>
+      <div class="acciones"><button class="btn" id="clave-planilla">${t.clave_planilla_hash ? "Generar clave nueva" : "Generar clave"}</button></div>
+      <div id="clave-mostrar"></div>
+      <form id="fpl">
+        <div class="campo"><label for="lpl">Link de la planilla</label><input id="lpl" type="url" value="${esc(g.link_planilla)}" placeholder="https://docs.google.com/spreadsheets/...">
+          <span class="ayuda">Con el link cargado aparece el botón «Planilla de Google» en la Caja.</span></div>
+        <button class="btn">Guardar link</button>
+      </form>
+    </section>` : ""}
+
+    ${hayMusica() ? `
+    <section class="seccion">
+      <h2>Programa de Windows</h2>
+      <label><input type="checkbox" id="inicio-win" ${PROGRAMA?.inicioWindows ? "checked" : ""} style="width:auto;min-height:0"> Abrir Mutar Gym al prender la PC</label>
+      <div class="acciones"><button class="btn" id="pantalla-completa">Pantalla completa (F11)</button></div>
+      ${PROGRAMA?.version ? `<p class="ayuda">Versión ${esc(PROGRAMA.version)}</p>` : ""}
+    </section>` : ""}
 
     <section class="seccion">
       <h2>Respaldo</h2>
@@ -760,6 +1010,11 @@ async function vistaAjustes() {
     } catch (err) { aviso(err.message); }
   };
   $("#nuevo-plan").onclick = () => formPlan();
+  if (esTecnico) ajustesTecnico(t);
+  if (hayMusica()) {
+    $("#inicio-win").onchange = e => alPrograma({ tipo: "inicio_windows", activo: e.target.checked });
+    $("#pantalla-completa").onclick = () => alPrograma({ tipo: "pantalla_completa" });
+  }
   vista.querySelectorAll("[data-plan]").forEach(b => b.onclick = () => formPlan(planes.find(p => p.id === Number(b.dataset.plan))));
   $("#exportar").onclick = async () => {
     const blob = new Blob([JSON.stringify(await datos.exportar(), null, 2)], { type: "application/json" });
@@ -774,6 +1029,46 @@ async function vistaAjustes() {
   else $("#salir").onclick = async () => { await datos.logout(); location.reload(); };
 }
 
+// Partes de Ajustes que solo ve el técnico
+async function ajustesTecnico(t) {
+  if (t.carga_inicial) $("#cerrar-carga").onclick = async () => {
+    if (!confirm("Se numeran todos los socios por antigüedad y se cierra la carga inicial. Los números quedan para siempre. ¿Seguir?")) return;
+    try { const n = await datos.cerrarCargaInicial(); CFG = await datos.config(); aviso(`Listo: ${n} socios numerados`); vistaAjustes(); }
+    catch (err) { aviso(err.message); }
+  };
+  // usuarios y su modo
+  try {
+    const usuarios = await datos.perfiles();
+    const ul = $("#usuarios"); if (!ul) return;
+    ul.innerHTML = usuarios.map(u => `<li class="fila"><span class="info"><span class="nombre">${esc(u.nombre)}</span><br><span class="sub">${esc(u.rol)}</span></span>
+      <select data-usuario="${esc(u.id)}" aria-label="Modo de ${esc(u.nombre)}" style="width:auto">
+        <option value="completo" ${u.modo !== "simple" ? "selected" : ""}>Completo</option>
+        <option value="simple" ${u.modo === "simple" ? "selected" : ""}>Simple</option></select></li>`).join("");
+    ul.querySelectorAll("[data-usuario]").forEach(sel => sel.onchange = async () => {
+      try { await datos.guardarModo(sel.dataset.usuario, sel.value); aviso("Modo guardado: se aplica al volver a entrar");
+        if (sel.dataset.usuario === SESION.id) { SESION.modo = sel.value; render(); } }
+      catch (err) { aviso(err.message); }
+    });
+  } catch (err) { $("#usuarios").innerHTML = `<li class="fila"><span class="sub">${esc(err.message)}</span></li>`; }
+  // clave de la planilla: se muestra UNA vez (la base guarda solo su huella)
+  $("#clave-planilla").onclick = async () => {
+    if (t.clave_planilla_hash && !confirm("La clave anterior deja de funcionar y hay que pegar la nueva en la planilla. ¿Seguir?")) return;
+    const bytes = crypto.getRandomValues(new Uint8Array(18));
+    const clave = btoa(String.fromCharCode(...bytes)).replace(/[+/=]/g, "").slice(0, 24);
+    try {
+      await datos.setClavePlanilla(clave);
+      $("#clave-mostrar").innerHTML = `<p class="nota info">Clave nueva: <strong style="user-select:all;font-family:monospace">${clave}</strong><br>
+        Copiala ahora en la planilla (Configuración del proyecto → Propiedades del script → CLAVE). No se vuelve a mostrar.</p>`;
+      CFG = await datos.config();
+    } catch (err) { aviso(err.message); }
+  };
+  $("#fpl").onsubmit = async e => {
+    e.preventDefault();
+    try { await datos.guardarConfigGym({ link_planilla: $("#lpl").value.trim() || null }); CFG = await datos.config(); aviso("Link guardado"); }
+    catch (err) { aviso(err.message); }
+  };
+}
+
 function formPlan(p = { activo: true, duracion_dias: 30 }) {
   abrir(`
     <div class="dlg-cab"><h2>${p.id ? "Editar plan" : "Nuevo plan"}</h2>
@@ -784,9 +1079,10 @@ function formPlan(p = { activo: true, duracion_dias: 30 }) {
         <div class="campo"><label for="pp">Precio</label><input id="pp" type="number" min="0" required value="${esc(p.precio)}"></div>
         <div class="campo"><label for="pd">Dura (días)</label><input id="pd" type="number" min="1" required value="${esc(p.duracion_dias)}"></div>
       </div>
-      <div class="campo"><label for="ps">Días por semana</label><input id="ps" type="number" min="1" max="7" value="${esc(p.dias_por_semana)}" placeholder="Vacío = libre"></div>
+      <div class="campo"><label for="ps">Clases incluidas en el período</label><input id="ps" type="number" min="1" max="99" value="${esc(p.clases_por_periodo)}" placeholder="Vacío = libre">
+        <span class="ayuda">Ej: 3 veces por semana en 30 días = 12 clases. Si se pasa, entra igual pero se avisa en naranja.</span></div>
       <div class="campo"><label for="pl">Link de pago</label><input id="pl" type="url" value="${esc(p.link_pago)}" placeholder="https://mpago.la/...">
-        <span class="ayuda">Link de Mercado Pago por el monto de este plan. Si la cuota está vencida, la puerta muestra un QR con este link.</span></div>
+        <span class="ayuda">Opcional. Link de Mercado Pago por el monto de este plan: si está cargado, la puerta muestra un QR cuando la cuota está vencida. Vacío = la puerta dice «pasá por caja».</span></div>
       ${p.id ? `<label><input type="checkbox" id="pa" ${p.activo ? "checked" : ""} style="width:auto;min-height:0"> Se ofrece a socios nuevos</label>` : ""}
       <button class="btn primario">Guardar plan</button>
     </form>`);
@@ -795,7 +1091,7 @@ function formPlan(p = { activo: true, duracion_dias: 30 }) {
     try {
       const precio = Number($("#pp").value), link = $("#pl").value.trim() || null;
       await datos.guardarPlan({ id: p.id, nombre: $("#pn").value.trim(), precio, duracion_dias: Number($("#pd").value),
-        dias_por_semana: $("#ps").value ? Number($("#ps").value) : null, activo: p.id ? $("#pa").checked : true, link_pago: link });
+        clases_por_periodo: $("#ps").value ? Number($("#ps").value) : null, activo: p.id ? $("#pa").checked : true, link_pago: link });
       cerrar(); vistaAjustes();
       // si cambió el precio y el link sigue siendo el mismo, el link cobra el monto viejo
       if (p.id && p.precio != null && Number(p.precio) !== precio && link && link === (p.link_pago || null))
@@ -858,16 +1154,20 @@ function vistaEntrada() {
     else {
       try {
         const r = await datos.validarRecepcion(await sha256hex(pin));
-        const ok = r.resultado === "ok";
+        // "pasado_clases" entra igual: pantalla naranja y un aviso chico
+        const ok = r.resultado === "ok" || r.resultado === "pasado_clases";
+        const n = r.numero ? ` · Socio N.º ${numeroSocio(r.numero)}` : "";
         const msj = {
-          ok: [`¡Hola ${r.nombre}!`, `Cuota al día hasta el ${fechaCorta(r.vence)}`],
-          vencido: [`${r.nombre}: cuota vencida`, `Venció el ${fechaCorta(r.vence)}${r.link_pago ? "" : " · pasá por recepción"}`],
+          ok: [`¡Bienvenido, ${r.nombre}!`, `Cuota al día hasta el ${fechaCorta(r.vence)}${n}`],
+          pasado_clases: [`¡Bienvenido, ${r.nombre}!`, `Cuota al día hasta el ${fechaCorta(r.vence)}${n}`, "Pasaste tus clases del período: consultá en recepción"],
+          vencido: [`${r.nombre}: cuota vencida`, `Venció el ${fechaCorta(r.vence)}`, r.link_pago ? "" : "Pasá por caja para pagar"],
           limite_semanal: [`${r.nombre}: ya usaste tus días`, "de esta semana"],
           inactivo: [`${r.nombre}: socio inactivo`, "Consultá en recepción"],
           desconocido: ["PIN no registrado", "Revisá el número o consultá en recepción"],
         }[r.resultado] || ["Error", ""];
-        est.className = "kiosco-estado " + (ok ? "si" : "no") + (r.link_pago ? " con-qr" : "");
-        est.innerHTML = `<div><h1>${esc(msj[0])}</h1><p>${esc(msj[1])}</p>
+        const color = r.resultado === "ok" ? "si" : r.resultado === "pasado_clases" ? "naranja" : "no";
+        est.className = "kiosco-estado " + color + (r.link_pago ? " con-qr" : "");
+        est.innerHTML = `<div><h1>${esc(msj[0])}</h1><p>${esc(msj[1])}</p>${msj[2] ? `<p class="chico">${esc(msj[2])}</p>` : ""}
           ${r.link_pago ? `<p class="qr-ayuda">Escaneá el código con el celular para pagar${r.plan ? ` tu ${esc(r.plan)}` : ""}</p>` : ""}</div>
           ${r.link_pago ? `<div class="qr">${qrSvg(r.link_pago)}</div>` : ""}`;
         pitido(ok);
@@ -876,6 +1176,63 @@ function vistaEntrada() {
     // con QR se deja más tiempo en pantalla para que lo puedan escanear
     clearTimeout(t); t = setTimeout(reposo, est.classList.contains("con-qr") ? 20000 : 3500); enfocar();
   };
+}
+
+// =====================================================================
+// AVISOS EN VIVO EN LA PC
+// Cuando alguien ficha (en la puerta o en el modo entrada), la base avisa
+// al instante. Si tiene la cuota vencida o se pasó de clases, aparece un
+// cartel en la PC. En la puerta solo se ve el color: el aviso fuerte es acá.
+// =====================================================================
+const enEspera = [];   // avisos que llegan mientras la PC está en modo entrada
+function iniciarAvisos() {
+  if (!["dueno", "tecnico"].includes(SESION.rol)) return;
+  Promise.resolve(datos.escucharEntradas(async a => {
+    // cualquier entrada nueva: la pestaña Hoy se actualiza sola
+    datos.olvidar("accesosHoy", "socios");
+    window.dispatchEvent(new CustomEvent("datos-nuevos"));
+    if (!a.socio_id || !["vencido", "pasado_clases"].includes(a.resultado)) return;
+    const s = (await datos.socios()).find(x => x.id === a.socio_id);
+    if (!s) return;
+    if ((location.hash.slice(1) || "hoy") === "entrada") enEspera.push([a, s]);   // no mostrar en la pantalla del socio
+    else mostrarAlerta(a, s);
+  })).catch(() => {});
+}
+function mostrarAlerta(a, s) {
+  const caja = $("#alertas");
+  const vencido = a.resultado === "vencido";
+  const num = numeroSocio(s.numero_socio);
+  const el = document.createElement("div");
+  el.className = "alerta " + (vencido ? "roja" : "naranja");
+  el.innerHTML = `
+    <div class="alerta-txt"><strong>${esc(s.nombre)} ${esc(s.apellido)}</strong>${num ? ` <small>N.º ${num}</small>` : ""}<br>
+      <span>${vencido ? `Cuota vencida${s.vence_el ? " desde el " + fechaCorta(s.vence_el) : ""}`
+        : `Se pasó de clases: ${s.clases_usadas ?? "?"} de ${s.clases_por_periodo}`}</span></div>
+    <div class="acciones">
+      ${vencido ? `<button class="btn chico primario" data-a="cobrar">Cobrar</button>` : ""}
+      <button class="btn chico" data-a="ficha">Ver ficha</button>
+      <button class="btn chico" data-a="cerrar" aria-label="Cerrar aviso">×</button>
+    </div>`;
+  el.onclick = e => {
+    const b = e.target.closest("[data-a]"); if (!b) return;
+    if (b.dataset.a === "cobrar") formPago(s);
+    if (b.dataset.a === "ficha") fichaSocio(s);
+    el.remove();
+  };
+  caja.prepend(el);
+  while (caja.children.length > 5) caja.lastElementChild.remove();
+  pitidoSuave();
+}
+function pitidoSuave() {
+  try {
+    sonido ||= new (window.AudioContext || window.webkitAudioContext)();
+    [[660, 0], [880, .16]].forEach(([f, t]) => {
+      const o = sonido.createOscillator(), g = sonido.createGain();
+      o.frequency.value = f; o.connect(g); g.connect(sonido.destination);
+      g.gain.setValueAtTime(.12, sonido.currentTime + t);
+      o.start(sonido.currentTime + t); o.stop(sonido.currentTime + t + .14);
+    });
+  } catch {}
 }
 
 // =====================================================================
@@ -900,22 +1257,200 @@ function vistaLogin() {
 }
 
 // =====================================================================
+// MODO SIMPLE: botones grandes para el que no usa mucho la PC
+// (sin caja, sin ajustes; se elige por usuario en Ajustes → Usuarios)
+// =====================================================================
+async function vistaSimple() {
+  const mio = TURNO;
+  const accesos = await datos.accesosHoy();
+  if (!vigente(mio)) return;
+  const desde = Date.now() - (CFG.gym.minutos_permanencia || 90) * 60000;
+  const adentro = new Set(accesos.filter(a => ENTRO(a) && new Date(a.fecha_hora).getTime() >= desde).map(a => a.socio_id)).size;
+  const fecha = new Date().toLocaleDateString("es-AR", { weekday: "long", day: "numeric", month: "long", timeZone: "America/Argentina/Buenos_Aires" });
+  vista.innerHTML = `
+    <section class="seccion simple">
+      <h1>Hola, ${esc(SESION.nombre)}</h1>
+      <p class="adentro">${esc(fecha.charAt(0).toUpperCase() + fecha.slice(1))} · <strong>${adentro}</strong> ${adentro === 1 ? "persona entrenando" : "personas entrenando"}</p>
+      <div class="botonera">
+        <button class="boton-grande" id="s-nuevo"><span class="ico">＋</span>Nuevo socio</button>
+        <button class="boton-grande" id="s-cobrar"><span class="ico">$</span>Cobrar cuota</button>
+        <button class="boton-grande" id="s-entraron"><span class="ico">☰</span>Quién entró hoy<small>${accesos.filter(ENTRO).length} entradas</small></button>
+        ${hayMusica() ? `<a class="boton-grande" href="#musica"><span class="ico">♪</span>Música</a>` : ""}
+        <a class="boton-grande" href="#entrada"><span class="ico">⏎</span>Modo entrada</a>
+      </div>
+      ${MODO === "demo" ? "" : `<button class="btn chico" id="s-salir" style="justify-self:start">Cerrar sesión</button>`}
+    </section>`;
+  $("#s-nuevo").onclick = () => formSocio();
+  $("#s-cobrar").onclick = buscarParaCobrar;
+  $("#s-entraron").onclick = () => abrir(`
+    <div class="dlg-cab"><h2>Entradas de hoy</h2><button class="btn chico cerrar" data-cerrar>Cerrar</button></div>
+    ${accesos.length ? `<ul class="lista">${accesos.map(a => `<li class="fila">
+      <span class="hora">${new Date(a.fecha_hora).toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "America/Argentina/Buenos_Aires" })}</span>
+      <span class="punto ${a.resultado}" aria-hidden="true"></span>
+      <span class="info"><span class="nombre">${esc(a.nombre)}</span>${a.resultado !== "ok" ? `<span class="sub"> · ${RESULTADO[a.resultado]}</span>` : ""}</span></li>`).join("")}</ul>`
+      : `<p class="vacio">Todavía no entró nadie hoy.</p>`}`);
+  if (MODO !== "demo") $("#s-salir").onclick = async () => { await datos.logout(); location.reload(); };
+}
+
+// Buscar un socio por nombre, DNI o número y cobrarle
+async function buscarParaCobrar() {
+  const socios = await datos.socios();
+  abrir(`
+    <div class="dlg-cab"><h2>¿A quién le cobrás?</h2><button class="btn chico cerrar" data-cerrar type="button">Cancelar</button></div>
+    <input type="search" id="bq" placeholder="Nombre, DNI o N.º de socio" aria-label="Buscar socio" autofocus>
+    <ul class="lista" id="bres"></ul>`);
+  const pintar = () => {
+    const q = $("#bq").value.trim().toLowerCase();
+    const res = socios.filter(s => s.activo && (!q || `${s.nombre} ${s.apellido} ${s.dni} ${numeroSocio(s.numero_socio) || ""}`.toLowerCase().includes(q)))
+      .sort((a, b) => a.apellido.localeCompare(b.apellido)).slice(0, 30);
+    $("#bres").innerHTML = res.map(s => `<li><button class="fila" data-id="${s.id}">${disco(s)}
+      <span class="info"><span class="nombre">${esc(s.apellido)}, ${esc(s.nombre)}</span><br><span class="sub">${textoVence(s)}</span></span></button></li>`).join("")
+      || `<li class="fila"><span class="sub">Nadie coincide.</span></li>`;
+  };
+  $("#bq").oninput = pintar;
+  $("#bres").onclick = e => { const b = e.target.closest("[data-id]"); if (b) formPago(socios.find(s => s.id === Number(b.dataset.id))); };
+  pintar(); $("#bq").focus();
+}
+
+// =====================================================================
+// MÚSICA (solo dentro del programa de Windows)
+// El programa (.exe) dibuja YouTube Music arriba de esta página, en el
+// rectángulo #musica-area. Esta página le dice dónde y le pide play/pausa;
+// el programa le cuenta qué está sonando (también si suena en Spotify u
+// otro reproductor de la PC).
+// =====================================================================
+let TEMA = null, PROGRAMA = null;
+const alPrograma = msj => { try { window.chrome?.webview?.postMessage(msj); } catch {} };
+const fmtTiempo = s => s ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : "0:00";
+
+function iniciarPrograma() {
+  if (!hayMusica()) return;
+  document.body.classList.add("en-programa");
+  window.chrome.webview.addEventListener("message", e => {
+    const m = e.data;
+    if (m.tipo === "tema") { TEMA = m.tema; pintarTema(); }
+    if (m.tipo === "programa") { PROGRAMA = m; const c = $("#inicio-win"); if (c) c.checked = m.inicioWindows; }
+  });
+  // F11: pantalla completa
+  window.addEventListener("keydown", e => { if (e.key === "F11") { e.preventDefault(); alPrograma({ tipo: "pantalla_completa" }); } });
+  // reproductor chiquito, visible en todas las pestañas
+  const mini = document.createElement("div");
+  mini.id = "mini-musica"; mini.hidden = true;
+  document.body.appendChild(mini);
+  mini.addEventListener("click", e => {
+    const b = e.target.closest("[data-control]");
+    if (b) alPrograma({ tipo: "control", accion: b.dataset.control });
+    else if (e.target.closest(".mini-info")) location.hash = "#musica";
+  });
+  // link "Música" en la barra de pestañas
+  const a = document.createElement("a"); a.href = "#musica"; a.dataset.tab = "musica"; a.textContent = "Música";
+  $(".tabs").insertBefore(a, $('.tabs a[href="#ajustes"]'));
+  new ResizeObserver(() => ubicarMusica()).observe(document.body);
+  window.addEventListener("scroll", ubicarMusica, { passive: true });
+}
+
+// Botones de control (los usan el mini reproductor y la pestaña Música)
+const botonesMusica = (grande = false) => `
+  <button class="btn ${grande ? "" : "chico"}" data-control="prev" aria-label="Anterior">⏮</button>
+  <button class="btn ${grande ? "primario" : "chico"}" data-control="toggle" aria-label="${TEMA?.sonando ? "Pausa" : "Reproducir"}">${TEMA?.sonando ? "⏸" : "▶"}</button>
+  <button class="btn ${grande ? "" : "chico"}" data-control="next" aria-label="Siguiente">⏭</button>`;
+
+function pintarTema() {
+  const mini = $("#mini-musica");
+  if (mini) {
+    const tab = vistaActual()[0];
+    mini.hidden = !TEMA || tab === "musica" || tab === "entrada";
+    if (TEMA) mini.innerHTML = `
+      <span class="mini-info">${TEMA.tapa ? `<img src="${esc(TEMA.tapa)}" alt="">` : `<span class="sin-tapa">♪</span>`}
+        <span><strong>${esc(TEMA.titulo)}</strong><br><small>${esc(TEMA.artista)}</small></span></span>
+      <span class="acciones">${botonesMusica()}</span>`;
+  }
+  const barra = $("#suena");
+  if (barra) barra.innerHTML = TEMA ? `
+    ${TEMA.tapa ? `<img class="tapa" src="${esc(TEMA.tapa)}" alt="">` : `<span class="tapa sin-tapa">♪</span>`}
+    <div class="suena-txt"><strong>${esc(TEMA.titulo)}</strong><span>${esc(TEMA.artista)}</span>
+      ${TEMA.dur ? `<div class="progreso"><span style="width:${Math.min(100, TEMA.pos / TEMA.dur * 100)}%"></span></div>
+      <small>${fmtTiempo(TEMA.pos)} / ${fmtTiempo(TEMA.dur)}${TEMA.origen && TEMA.origen !== "YouTube Music" ? " · " + esc(TEMA.origen) : ""}</small>` : ""}</div>
+    <div class="acciones">${botonesMusica(true)}</div>`
+    : `<p class="sub">No está sonando nada. Buscá un tema o una playlist abajo y dale play.</p>`;
+}
+
+function vistaMusica() {
+  vista.innerHTML = `
+    <section class="seccion musica">
+      <div id="suena" class="suena"></div>
+      <div id="musica-area" class="musica-area"><p class="vacio">Cargando YouTube Music…</p></div>
+    </section>`;
+  vista.classList.add("ancho");
+  $("#suena").onclick = e => { const b = e.target.closest("[data-control]"); if (b) alPrograma({ tipo: "control", accion: b.dataset.control }); };
+  pintarTema();
+  requestAnimationFrame(ubicarMusica);
+}
+
+// Le dice al programa dónde dibujar YouTube Music (o que lo esconda)
+function ubicarMusica() {
+  if (!hayMusica()) return;
+  const area = $("#musica-area");
+  if (vistaActual()[0] !== "musica" || !area || dlg.open) return alPrograma({ tipo: "musica_ocultar" });
+  const r = area.getBoundingClientRect();
+  alPrograma({ tipo: "musica_zona", x: r.left, y: r.top, w: r.width, h: r.height, escala: window.devicePixelRatio || 1 });
+}
+
+// =====================================================================
 // NAVEGACIÓN
 // =====================================================================
-const VISTAS = { hoy: vistaHoy, socios: vistaSocios, caja: vistaCaja, ajustes: vistaAjustes, entrada: vistaEntrada };
+const VISTAS = { hoy: vistaHoy, socios: vistaSocios, caja: vistaCaja, ajustes: vistaAjustes, entrada: vistaEntrada, musica: vistaMusica };
+
+// Qué pantalla corresponde a la dirección (#hoy, #socios...) según el modo del usuario
+function vistaActual() {
+  const simple = SESION?.modo === "simple";
+  let tab = location.hash.slice(1) || (simple ? "inicio" : "hoy");
+  if (simple && !["inicio", "entrada", "musica"].includes(tab)) tab = "inicio";
+  if (tab === "musica" && !hayMusica()) tab = simple ? "inicio" : "hoy";
+  const fn = tab === "inicio" ? vistaSimple : VISTAS[tab] || vistaHoy;
+  return [tab, fn];
+}
+const hayMusica = () => !!window.chrome?.webview;   // la pestaña Música solo existe dentro del programa de Windows (.exe)
 
 async function render() {
-  const tab = (location.hash.slice(1) || "hoy");
-  const fn = VISTAS[tab] || vistaHoy;
+  TURNO++;
+  const [tab, fn] = vistaActual();
+  document.body.classList.toggle("modo-simple", SESION?.modo === "simple");
   document.querySelectorAll(".tabs a").forEach(a => a.dataset.tab === tab ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
   if (dlg.open) dlg.close();   // al cambiar de pestaña no queda una ficha abierta encima
   vista.className = "";
   vista.onclick = null;
   document.body.classList.toggle("modo-kiosco", tab === "entrada");
+  if (tab !== "entrada") while (enEspera.length) mostrarAlerta(...enEspera.shift());   // avisos que esperaban
+  if (hayMusica()) {
+    // el modo entrada va a pantalla completa (y al salir vuelve a la ventana normal)
+    if ((tab === "entrada") !== (render.anterior === "entrada")) alPrograma({ tipo: "pantalla_completa", activo: tab === "entrada" });
+    render.anterior = tab;
+    if (tab !== "musica") alPrograma({ tipo: "musica_ocultar" });
+    pintarTema();
+  }
   try { await fn(); } catch (err) { vista.innerHTML = `<p class="vacio">No se pudo cargar: ${esc(err.message)}. Revisá la conexión y volvé a intentar.</p>`; }
 }
 
 window.addEventListener("hashchange", () => { render(); vista.focus(); });
+
+// Llegaron datos nuevos de la base (actualización por detrás): se redibuja
+// la pestaña actual, salvo que el usuario esté escribiendo o con una ficha
+// abierta (en ese caso se redibuja cuando cierre).
+let redibujoPendiente = false, redibujoT = null;
+function redibujarSiSePuede() {
+  const [tab, fn] = vistaActual();
+  const escribiendo = document.activeElement && vista.contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+  if (!SESION || tab === "entrada") return;
+  if (dlg.open || escribiendo) { redibujoPendiente = true; return; }
+  redibujoPendiente = false;
+  const y = window.scrollY;
+  TURNO++;
+  Promise.resolve(fn()).then(() => window.scrollTo(0, y)).catch(() => {});
+}
+window.addEventListener("datos-nuevos", () => { clearTimeout(redibujoT); redibujoT = setTimeout(redibujarSiSePuede, 80); });
+dlg.addEventListener("close", () => { if (redibujoPendiente) setTimeout(redibujarSiSePuede, 50); ubicarMusica(); });
+vista.addEventListener("focusout", () => { if (redibujoPendiente) setTimeout(redibujarSiSePuede, 300); });
 
 (async function iniciar() {
   if (MODO === "demo") $("#modo-demo").hidden = false;
@@ -924,6 +1459,9 @@ window.addEventListener("hashchange", () => { render(); vista.focus(); });
   if (!SESION) return vistaLogin();
   CFG = await datos.config();
   aplicarMarca();
+  datos.precargar();   // pide por detrás los datos de todas las pestañas
+  iniciarPrograma();
   render();
+  iniciarAvisos();
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 })();
