@@ -1414,6 +1414,7 @@ function pintarTema() {
 function vistaMusica() {
   vista.innerHTML = `
     <section class="seccion musica">
+      ${SESION?.modo === "simple" ? `<a class="btn volver" href="#inicio">← Volver al inicio</a>` : ""}
       <div id="suena" class="suena"></div>
       <div id="musica-area" class="musica-area"><p class="vacio">Cargando YouTube Music…</p></div>
     </section>`;
