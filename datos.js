@@ -312,7 +312,12 @@ const nube = {
     return { modo: "completo", ...ok(r) };
   },
   async perfiles() { const c = await cliente(); return ok(await c.from("perfiles").select("id, nombre, rol, modo").order("nombre")); },
-  async guardarModo(id, modo) { const c = await cliente(); ok(await c.from("perfiles").update({ modo }).eq("id", id)); },
+  async guardarModo(id, modo) {
+    const c = await cliente();
+    // si la base no deja (falta el script 09), el update no da error: devuelve 0 filas
+    const r = ok(await c.from("perfiles").update({ modo }).eq("id", id).select("id"));
+    if (!r.length) throw new Error("Falta correr el script 09 en Supabase para poder cambiar el modo");
+  },
   async cargarVencimiento(id, fecha) { const c = await cliente(); ok(await c.rpc("cargar_vencimiento", { p_socio: id, p_vence: fecha })); },
   async cerrarCargaInicial() { const c = await cliente(); return ok(await c.rpc("cerrar_carga_inicial")); },
   async setClavePlanilla(clave) { const c = await cliente(); ok(await c.rpc("set_clave_planilla", { p_clave: clave })); },

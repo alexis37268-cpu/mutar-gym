@@ -1449,10 +1449,33 @@ function vistaActual() {
 }
 const hayMusica = () => !!window.chrome?.webview;   // la pestaña Música solo existe dentro del programa de Windows (.exe)
 
+// Botón de arriba a la derecha para pasar de modo simple a completo y al revés.
+// Queda guardado en el perfil del usuario (la próxima vez entra igual).
+function botonModo() {
+  const b = $("#cambiar-modo");
+  if (!SESION || !b) return;
+  const simple = SESION.modo === "simple";
+  b.hidden = false;
+  b.textContent = simple ? "Pasar a modo completo" : "Pasar a modo simple";
+  b.onclick = async () => {
+    const nuevo = simple ? "completo" : "simple";
+    try {
+      await datos.guardarModo(SESION.id, nuevo);
+      SESION.modo = nuevo;
+      location.hash = nuevo === "simple" ? "#inicio" : "#hoy";
+      render();
+      aviso(nuevo === "simple" ? "Modo simple: botones grandes" : "Modo completo: todas las pestañas");
+    } catch (err) {
+      aviso(/policy|permission|row-level/i.test(err.message) ? "Falta correr el script 09 en Supabase para poder cambiar el modo" : err.message);
+    }
+  };
+}
+
 async function render() {
   TURNO++;
   const [tab, fn] = vistaActual();
   document.body.classList.toggle("modo-simple", SESION?.modo === "simple");
+  botonModo();
   document.querySelectorAll(".tabs a").forEach(a => a.dataset.tab === tab ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
   if (dlg.open) dlg.close();   // al cambiar de pestaña no queda una ficha abierta encima
   vista.className = "";

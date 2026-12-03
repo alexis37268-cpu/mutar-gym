@@ -418,3 +418,9 @@ main.ancho { max-width: none; }
 .suena .tapa img { width: 100%; height: 100%; object-fit: cover; }
 .progreso[hidden] { display: none; }
 body.modo-kiosco #mini-musica { display: none; }
+
+/* Botón de modo (arriba a la derecha) */
+.barra-der { display: flex; align-items: center; gap: .6rem; margin-left: auto; }
+.modo-btn { background: transparent; color: var(--blanco); border-color: #4A4F54; }
+.modo-btn:hover { border-color: var(--marca); }
+body.modo-kiosco .modo-btn { display: none; }
