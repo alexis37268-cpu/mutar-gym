@@ -400,14 +400,20 @@ main.ancho { max-width: none; }
 .suena .btn.primario { background: var(--marca); border-color: var(--marca); color: var(--negro); }
 .musica-area { height: calc(100vh - 220px); min-height: 360px; border-radius: 12px; overflow: hidden; background: #000; }
 .musica-area .vacio { background: #000; color: #A9AEB2; border: 0; }
-#mini-musica { position: fixed; left: .75rem; bottom: .75rem; z-index: 40; display: flex; align-items: center; gap: .6rem;
-  background: var(--negro); color: var(--blanco); border-radius: 12px; padding: .5rem .6rem; width: 300px; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
+#mini-musica { position: fixed; left: .75rem; bottom: .75rem; z-index: 40; display: grid; gap: .45rem;
+  background: var(--negro); color: var(--blanco); border-radius: 12px; padding: .55rem .6rem; width: 196px;
+  box-shadow: 0 6px 20px rgba(0,0,0,.25); border: 1px solid #2A2D30; }
 #mini-musica[hidden] { display: none; }
-#mini-musica .mini-info { display: flex; align-items: center; gap: .5rem; flex: 1; min-width: 0; cursor: pointer; }
-#mini-musica img, #mini-musica .sin-tapa { width: 40px; height: 40px; border-radius: 6px; object-fit: cover; flex: none; }
-#mini-musica strong, #mini-musica small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 130px; }
+#mini-musica .mini-info { display: flex; align-items: center; gap: .5rem; min-width: 0; cursor: pointer; }
+#mini-musica .mini-tapa { width: 40px; height: 40px; border-radius: 6px; flex: none; overflow: hidden; display: grid; place-items: center; }
+#mini-musica .mini-tapa img { width: 100%; height: 100%; object-fit: cover; }
+#mini-musica .mini-txt { min-width: 0; display: grid; }
+#mini-musica strong, #mini-musica small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #mini-musica small { color: #A9AEB2; }
-#mini-musica .acciones { flex-wrap: nowrap; gap: .25rem; }
-#mini-musica .btn.chico { min-height: 32px; padding: .2rem .45rem; }
-@media (min-width: 1000px) { #mini-musica { left: .75rem; width: 196px; flex-wrap: wrap; } #mini-musica strong, #mini-musica small { max-width: 120px; } }
+#mini-musica .acciones { display: grid; grid-template-columns: repeat(3, 1fr); gap: .3rem; }
+#mini-musica .btn.chico { min-height: 34px; padding: 0; font-size: 1rem; }
+#mini-musica .btn[data-control="toggle"] { background: var(--marca); border-color: var(--marca); color: var(--negro); }
+.suena .tapa { overflow: hidden; display: grid; place-items: center; }
+.suena .tapa img { width: 100%; height: 100%; object-fit: cover; }
+.progreso[hidden] { display: none; }
 body.modo-kiosco #mini-musica { display: none; }

@@ -1349,30 +1349,66 @@ function iniciarPrograma() {
   window.addEventListener("scroll", ubicarMusica, { passive: true });
 }
 
-// Botones de control (los usan el mini reproductor y la pestaña Música)
+// Botones de control (los usan el mini reproductor y la pestaña Música).
+// IMPORTANTE: el programa manda el tema cada 1 segundo (avanza el tiempo).
+// Si cada vez se rearmaran los botones, el clic se perdería (el botón que
+// apretaste deja de existir antes de soltar el mouse). Por eso los botones
+// se crean UNA vez y después solo se actualizan los textos.
 const botonesMusica = (grande = false) => `
   <button class="btn ${grande ? "" : "chico"}" data-control="prev" aria-label="Anterior">⏮</button>
-  <button class="btn ${grande ? "primario" : "chico"}" data-control="toggle" aria-label="${TEMA?.sonando ? "Pausa" : "Reproducir"}">${TEMA?.sonando ? "⏸" : "▶"}</button>
+  <button class="btn ${grande ? "primario" : "chico"}" data-control="toggle" aria-label="Reproducir o pausar">▶</button>
   <button class="btn ${grande ? "" : "chico"}" data-control="next" aria-label="Siguiente">⏭</button>`;
+
+// Actualiza tapa, textos, progreso y el ícono play/pausa dentro de un contenedor ya armado
+function actualizarTema(raiz) {
+  const t = TEMA;
+  const tapa = raiz.querySelector("[data-tapa]");
+  if (tapa) {
+    const src = t?.tapa || "";
+    if (tapa.dataset.src !== src) {
+      tapa.dataset.src = src;
+      tapa.innerHTML = src ? `<img src="${esc(src)}" alt="">` : "♪";
+      tapa.classList.toggle("sin-tapa", !src);
+    }
+  }
+  const poner = (sel, txt) => { const el = raiz.querySelector(sel); if (el && el.textContent !== txt) el.textContent = txt; };
+  poner("[data-titulo]", t?.titulo || "");
+  poner("[data-artista]", t?.artista || "");
+  poner("[data-tiempo]", t?.dur ? `${fmtTiempo(t.pos)} / ${fmtTiempo(t.dur)}${t.origen && t.origen !== "YouTube Music" ? " · " + t.origen : ""}` : "");
+  const barra = raiz.querySelector("[data-progreso]");
+  if (barra) { barra.parentElement.hidden = !t?.dur; barra.style.width = t?.dur ? Math.min(100, t.pos / t.dur * 100) + "%" : "0"; }
+  const tg = raiz.querySelector('[data-control="toggle"]');
+  if (tg) { const txt = t?.sonando ? "⏸" : "▶"; if (tg.textContent !== txt) tg.textContent = txt; tg.setAttribute("aria-label", t?.sonando ? "Pausa" : "Reproducir"); }
+}
 
 function pintarTema() {
   const mini = $("#mini-musica");
   if (mini) {
     const tab = vistaActual()[0];
     mini.hidden = !TEMA || tab === "musica" || tab === "entrada";
-    if (TEMA) mini.innerHTML = `
-      <span class="mini-info">${TEMA.tapa ? `<img src="${esc(TEMA.tapa)}" alt="">` : `<span class="sin-tapa">♪</span>`}
-        <span><strong>${esc(TEMA.titulo)}</strong><br><small>${esc(TEMA.artista)}</small></span></span>
-      <span class="acciones">${botonesMusica()}</span>`;
+    if (!mini.dataset.armado) {   // se arma una sola vez
+      mini.dataset.armado = "1";
+      mini.innerHTML = `
+        <span class="mini-info" title="Ir a Música"><span class="mini-tapa" data-tapa></span>
+          <span class="mini-txt"><strong data-titulo></strong><small data-artista></small></span></span>
+        <span class="acciones">${botonesMusica()}</span>`;
+    }
+    actualizarTema(mini);
   }
   const barra = $("#suena");
-  if (barra) barra.innerHTML = TEMA ? `
-    ${TEMA.tapa ? `<img class="tapa" src="${esc(TEMA.tapa)}" alt="">` : `<span class="tapa sin-tapa">♪</span>`}
-    <div class="suena-txt"><strong>${esc(TEMA.titulo)}</strong><span>${esc(TEMA.artista)}</span>
-      ${TEMA.dur ? `<div class="progreso"><span style="width:${Math.min(100, TEMA.pos / TEMA.dur * 100)}%"></span></div>
-      <small>${fmtTiempo(TEMA.pos)} / ${fmtTiempo(TEMA.dur)}${TEMA.origen && TEMA.origen !== "YouTube Music" ? " · " + esc(TEMA.origen) : ""}</small>` : ""}</div>
-    <div class="acciones">${botonesMusica(true)}</div>`
-    : `<p class="sub">No está sonando nada. Buscá un tema o una playlist abajo y dale play.</p>`;
+  if (barra) {
+    const quiere = TEMA ? "tema" : "nada";
+    if (barra.dataset.armado !== quiere) {
+      barra.dataset.armado = quiere;
+      barra.innerHTML = TEMA ? `
+        <span class="tapa" data-tapa></span>
+        <div class="suena-txt"><strong data-titulo></strong><span data-artista></span>
+          <div class="progreso"><span data-progreso></span></div><small data-tiempo></small></div>
+        <div class="acciones">${botonesMusica(true)}</div>`
+        : `<p class="sub">No está sonando nada. Buscá un tema o una playlist abajo y dale play.</p>`;
+    }
+    actualizarTema(barra);
+  }
 }
 
 function vistaMusica() {
