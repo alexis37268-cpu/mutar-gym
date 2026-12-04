@@ -13,12 +13,19 @@
   <link rel="apple-touch-icon" href="logo-192.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Anton&family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="estilos.css">
 </head>
 <body>
   <header class="barra">
-    <span class="marca"><img id="gym-logo" class="logo-tema" src="logo-192.png" alt="Cambiar entre apariencia oscura y clara" role="button" tabindex="0" width="40" height="40"><span id="gym-nombre">Gimnasio</span></span>
+    <span class="marca"><img id="gym-logo" class="logo-tema" src="logo-192.png" alt="Cambiar entre apariencia oscura y clara" role="button" tabindex="0" width="40" height="40"><span class="marca-txt"><span id="gym-nombre">Gimnasio</span><small id="gym-lema"></small></span></span>
+    <nav class="tabs" aria-label="Secciones">
+      <span class="tabs-marca" aria-hidden="true"><img class="logo-tema" src="logo-192.png" alt="" title="Cambiar entre oscuro y claro"></span>
+      <a href="#hoy"     data-tab="hoy">Hoy</a>
+      <a href="#socios"  data-tab="socios">Socios</a>
+      <a href="#caja"    data-tab="caja">Caja</a>
+      <a href="#ajustes" data-tab="ajustes">Ajustes</a>
+    </nav>
     <span class="barra-der">
       <span id="modo-demo" class="demo" hidden>Datos de prueba</span>
       <button id="cambiar-modo" class="btn chico modo-btn" hidden></button>
@@ -28,13 +35,6 @@
 
   <main id="vista" tabindex="-1"></main>
 
-  <nav class="tabs" aria-label="Secciones">
-    <span class="tabs-marca" aria-hidden="true"><img class="logo-tema" src="logo-192.png" alt="" title="Cambiar entre oscuro y claro"></span>
-    <a href="#hoy"     data-tab="hoy">Hoy</a>
-    <a href="#socios"  data-tab="socios">Socios</a>
-    <a href="#caja"    data-tab="caja">Caja</a>
-    <a href="#ajustes" data-tab="ajustes">Ajustes</a>
-  </nav>
 
   <dialog id="dlg"><div id="dlg-cuerpo"></div></dialog>
   <div id="aviso" role="status" aria-live="polite"></div>

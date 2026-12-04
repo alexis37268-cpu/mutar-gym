@@ -10,6 +10,9 @@ const vista = $("#vista");
 const dlg = $("#dlg");
 const dlgCuerpo = $("#dlg-cuerpo");
 
+// Frase chica abajo del nombre en la barra de arriba ("" para no mostrar nada).
+// Está acá y no en config.js para que subir la web nueva no obligue a tocar config.js.
+const LEMA = "desde 2021";
 let CFG = null;       // configuración (gimnasio + técnica)
 let SESION = null;    // la cuenta conectada: { id, nombre, rol, modo, apariencia }
 let OPERADOR = null;  // el perfil elegido en "¿Quién anda ahí?" (Claudio, Lorena…), o null si la cuenta no tiene perfiles
@@ -99,6 +102,7 @@ function linkWhatsapp(s) {
 function aplicarMarca() {
   document.documentElement.style.setProperty("--marca", CFG.gym.color_principal || "#1F5FBF");
   $("#gym-nombre").textContent = CFG.gym.nombre;
+  $("#gym-lema").textContent = LEMA || "";
   const logo = CFG.gym.logo_url || "logo-192.png";
   document.querySelectorAll("#gym-logo, .tabs-marca img").forEach(i => { i.src = logo; });
   document.title = CFG.gym.nombre;

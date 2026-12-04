@@ -409,23 +409,9 @@ body.modo-kiosco #alertas { display: none; }
 .adentro { display: flex; align-items: baseline; gap: .5rem; font-size: 1.05rem; color: var(--goma); }
 .adentro strong { font-family: var(--titulos); font-size: 2.6rem; line-height: 1; color: var(--grafito); }
 
-/* ===== PC: barra lateral y paneles ===== */
+/* ===== PC: pestañas arriba (estilo Chrome) y paneles ===== */
 @media (min-width: 1000px) {
-  body { padding-bottom: 0; padding-left: 220px; }
-  .barra { padding-left: 1.5rem; }
-  .tabs {
-    inset: 0 auto 0 0; width: 220px; grid-template-columns: 1fr; align-content: start;
-    background: var(--negro); border-top: 0; padding: 1.25rem .75rem; gap: .25rem;
-  }
-  .tabs-marca { display: grid; place-items: center; padding: .25rem 0 1.25rem; }
-  .tabs-marca img { width: 120px; height: 120px; border-radius: 50%; }
-  .tabs a {
-    text-align: left; padding: .7rem 1rem; border-top: 0; border-left: 4px solid transparent;
-    border-radius: 0 8px 8px 0; color: #A9AEB2; font-size: 1.3rem;
-  }
-  .tabs a:hover { color: var(--blanco); }
-  .tabs a[aria-current="page"] { color: var(--blanco); border-left-color: var(--marca); background: rgba(255,255,255,.06); }
-  .barra .marca img { display: none; }
+  body { padding-bottom: 0; }
   main { max-width: 1100px; padding: 2rem 2rem 3rem; }
   main.dos-col { grid-template-columns: 1fr 1fr; align-items: start; column-gap: 2rem; }
   main.dos-col > :first-child { grid-column: 1 / -1; }
@@ -440,7 +426,7 @@ body.modo-kiosco #alertas { display: none; }
 
 /* ===== Modo simple ===== */
 body.modo-simple .tabs { display: none; }
-@media (min-width: 1000px) { body.modo-simple { padding-left: 0; } body.modo-simple .barra .marca img { display: block; } }
+
 .botonera { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; }
 .boton-grande { display: grid; justify-items: center; gap: .4rem; padding: 1.6rem 1rem; min-height: 150px; align-content: center;
   background-color: var(--sup); background-image: linear-gradient(180deg, var(--sup) 0%, var(--sup-2) 100%);
@@ -529,3 +515,74 @@ body.modo-kiosco .quien-btn { display: none; }
 .apariencia .btn[aria-pressed="true"] { outline: 2px solid var(--marca); outline-offset: 2px; }
 /* En el celular la barra se achica: solo la inicial del perfil y "modo simple/completo" */
 @media (max-width: 640px) { .barra .largo { display: none; } .barra-der { gap: .4rem; } }
+
+/* ===== Título de la barra: letra de la cinta del logo + degradé verde ===== */
+.marca-txt { display: grid; line-height: 1; }
+#gym-nombre { white-space: nowrap; font: 400 1.65rem "Anton", var(--titulos); letter-spacing: .06em; text-transform: uppercase; color: var(--marca); }
+#gym-lema { font: 700 .68rem var(--titulos); letter-spacing: .32em; text-transform: uppercase; color: #9CA3AA; margin-top: 3px; }
+#gym-lema:empty { display: none; }
+/* Degradé en las letras solo si el navegador lo soporta (si no, quedan verdes lisas y nunca invisibles) */
+@supports ((background-clip: text) or (-webkit-background-clip: text)) and (color: color-mix(in srgb, red, blue)) {
+  #gym-nombre { color: transparent; -webkit-background-clip: text; background-clip: text;
+    background-image: linear-gradient(180deg, var(--marca-luz) 0%, var(--marca) 52%, var(--marca-osc) 100%); }
+}
+
+/* ===== Pestañas "que nacen" de la página, como en Chrome =====
+   La pestaña activa tiene EL MISMO color que la página (--tiza) y en la
+   unión dos curvitas hacia afuera (::before y ::after, dibujadas con un
+   degradé circular: fijas, no cuestan nada). Se mete 1 px adentro de la
+   página para tapar la costura y que quede una sola pieza.
+   Las inactivas quedan apagadas; al pasar el mouse se ven como vidrio. */
+.tabs {
+  background: var(--negro); border-top: 0; gap: 2px; padding: 0 .4rem env(safe-area-inset-bottom);
+}
+.tabs a {
+  position: relative; border: 0; color: #9CA3AA; border-radius: 0 0 12px 12px;
+  padding: .75rem 0 .8rem; transition: transform .08s;
+}
+.tabs a:active { transform: translateY(-1px); }
+.tabs a[aria-current="page"] {
+  color: var(--grafito); z-index: 1; margin-top: -1px; padding-top: calc(.75rem + 1px);
+  background-color: var(--tiza);
+  /* rayita verde abajo de la pestaña activa (en el celular la pestaña cuelga de la página) */
+  background-image: linear-gradient(var(--marca), var(--marca));
+  background-repeat: no-repeat; background-size: calc(100% - 28px) 3px; background-position: center bottom;
+}
+.tabs a[aria-current="page"]::before, .tabs a[aria-current="page"]::after {
+  content: ""; position: absolute; top: 0; width: 12px; height: 12px; pointer-events: none;
+}
+.tabs a[aria-current="page"]::before { left: -12px;  background: radial-gradient(circle at 0 100%, transparent 11.5px, var(--tiza) 12px); }
+.tabs a[aria-current="page"]::after  { right: -12px; background: radial-gradient(circle at 100% 100%, transparent 11.5px, var(--tiza) 12px); }
+.tabs a:first-of-type[aria-current="page"]::before, .tabs a:last-of-type[aria-current="page"]::after { display: none; }
+
+@media (min-width: 1000px) {
+  /* las pestañas van adentro de la barra de arriba, pegadas a la página */
+  .barra { align-items: flex-end; gap: 1.75rem; padding: calc(.5rem + env(safe-area-inset-top)) 1.5rem 0; border-bottom: 0; }
+  .barra .marca, .barra-der { margin-bottom: .6rem; }
+  .tabs {
+    position: static; display: flex; background: transparent; padding: 0; gap: 2px;
+    margin-right: auto; align-self: flex-end;
+  }
+  .tabs a {
+    padding: .6rem 1.5rem .7rem; border-radius: 12px 12px 0 0; font-size: 1.2rem; color: #9CA3AA;
+  }
+  .tabs a:hover:not([aria-current="page"]) {
+    color: var(--blanco);
+    background: linear-gradient(180deg, rgba(255,255,255,.09), rgba(255,255,255,.03));
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.14);
+  }
+  .tabs a:active:not([aria-current="page"]) { transform: translateY(1px); }
+  .tabs a[aria-current="page"] {
+    margin-top: 0; margin-bottom: -1px; padding-top: .6rem; padding-bottom: calc(.7rem + 1px);
+    background-size: calc(100% - 28px) 3px; background-position: center top;   /* rayita verde arriba */
+  }
+  .tabs a[aria-current="page"]::before, .tabs a[aria-current="page"]::after { top: auto; bottom: 0; }
+  .tabs a[aria-current="page"]::before { background: radial-gradient(circle at 0 0, transparent 11.5px, var(--tiza) 12px); }
+  .tabs a[aria-current="page"]::after  { background: radial-gradient(circle at 100% 0, transparent 11.5px, var(--tiza) 12px); }
+  .tabs a:first-of-type[aria-current="page"]::before, .tabs a:last-of-type[aria-current="page"]::after { display: block; }
+  /* en modo simple no hay pestañas: la barra vuelve a centrar el título */
+  body.modo-simple .barra, body.eligiendo .barra { align-items: center; padding-bottom: .5rem; border-bottom: 4px solid var(--marca); }
+  body.modo-simple .barra .marca, body.modo-simple .barra-der, body.eligiendo .barra .marca { margin-bottom: 0; }
+}
+@media (max-width: 640px) { #gym-lema { display: none; } #gym-nombre { font-size: 1.35rem; } }
+#cambiar-modo { gap: 0; }
