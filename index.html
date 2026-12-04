@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#151617">
   <title>Gimnasio</title>
+  <!-- Apariencia (oscuro/claro) ANTES de dibujar, para que no parpadee.
+       Después la app la ajusta según el perfil que entra. -->
+  <script>document.documentElement.dataset.tema = localStorage.getItem("apariencia") || "oscuro";</script>
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="logo-192.png" type="image/png">
   <link rel="apple-touch-icon" href="logo-192.png">
@@ -15,17 +18,18 @@
 </head>
 <body>
   <header class="barra">
-    <span class="marca"><img id="gym-logo" src="logo-192.png" alt="" width="40" height="40"><span id="gym-nombre">Gimnasio</span></span>
+    <span class="marca"><img id="gym-logo" class="logo-tema" src="logo-192.png" alt="Cambiar entre apariencia oscura y clara" role="button" tabindex="0" width="40" height="40"><span id="gym-nombre">Gimnasio</span></span>
     <span class="barra-der">
       <span id="modo-demo" class="demo" hidden>Datos de prueba</span>
       <button id="cambiar-modo" class="btn chico modo-btn" hidden></button>
+      <button id="quien-btn" class="btn chico modo-btn quien-btn" hidden></button>
     </span>
   </header>
 
   <main id="vista" tabindex="-1"></main>
 
   <nav class="tabs" aria-label="Secciones">
-    <span class="tabs-marca" aria-hidden="true"><img src="logo-192.png" alt=""></span>
+    <span class="tabs-marca" aria-hidden="true"><img class="logo-tema" src="logo-192.png" alt="" title="Cambiar entre oscuro y claro"></span>
     <a href="#hoy"     data-tab="hoy">Hoy</a>
     <a href="#socios"  data-tab="socios">Socios</a>
     <a href="#caja"    data-tab="caja">Caja</a>

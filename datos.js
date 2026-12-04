@@ -135,10 +135,30 @@ function clasesUsadas(db, s, hasta) {
 }
 const ahoraAR = () => new Date().toLocaleString("sv-SE", { timeZone: "America/Argentina/Buenos_Aires" }).replace(" ", "T") + "-03:00";
 
+// Perfiles de la PC en modo prueba (Claudio y Lorena de ejemplo)
+const OPS_DEMO = "demo-operadores";
+const opsDemo = () => {
+  try { const v = JSON.parse(localStorage.getItem(OPS_DEMO)); if (Array.isArray(v)) return v; } catch { /* sin guardar todavía */ }
+  return [
+    { id: "op-1", cuenta_id: "demo", cuenta: "Prueba", nombre: "Claudio", modo: "simple", apariencia: "oscuro", orden: 1 },
+    { id: "op-2", cuenta_id: "demo", cuenta: "Prueba", nombre: "Lorena", modo: "completo", apariencia: "oscuro", orden: 2 }];
+};
+const guardarOpsDemo = ops => localStorage.setItem(OPS_DEMO, JSON.stringify(ops));
+
 const demo = {
-  async sesion() { return { id: "demo", rol: "tecnico", nombre: "Prueba", modo: localStorage.getItem("demo-modo") || "completo" }; },
+  async sesion() { return { id: "demo", rol: "tecnico", nombre: "Prueba", modo: localStorage.getItem("demo-modo") || "completo", apariencia: localStorage.getItem("demo-apariencia") || "oscuro" }; },
   async perfiles() { return [{ id: "demo", nombre: "Prueba", rol: "tecnico", modo: localStorage.getItem("demo-modo") || "completo" }]; },
   async guardarModo(_id, modo) { localStorage.setItem("demo-modo", modo); },
+  async guardarApariencia(_id, apariencia) { localStorage.setItem("demo-apariencia", apariencia); },
+  async operadores() { return opsDemo().filter(o => o.activo !== false).sort((a, b) => a.orden - b.orden); },
+  async todosOperadores() { return opsDemo().sort((a, b) => a.orden - b.orden); },
+  async ajustarOperador(id, cambios) { guardarOpsDemo(opsDemo().map(o => o.id === id ? { ...o, ...cambios } : o)); },
+  async guardarOperador(o) {
+    const ops = opsDemo();
+    if (o.id) guardarOpsDemo(ops.map(x => x.id === o.id ? { ...x, ...o } : x));
+    else guardarOpsDemo([...ops, { apariencia: "oscuro", ...o, id: "op-" + Date.now(), cuenta: "Prueba", orden: ops.length + 1 }]);
+  },
+  async borrarOperador(id) { guardarOpsDemo(opsDemo().filter(o => o.id !== id)); },
   async login() {}, async logout() {},
   async reiniciar() { localStorage.removeItem(CLAVE); },
 
@@ -228,7 +248,7 @@ const demo = {
       const id = ++db.seq;
       db.pagos.push({ ...p, id, fecha, periodo_desde: desde, periodo_hasta: hasta });
       db.caja.push({ id: ++db.seq, fecha, creado_el: new Date().toISOString(), tipo: "ingreso", categoria: "Cuota", monto: p.monto, medio: p.medio,
-        comprobante: p.comprobante, descripcion: `Cuota ${s.apellido}, ${s.nombre}`, pago_id: id });
+        comprobante: p.comprobante, descripcion: `Cuota ${s.apellido}, ${s.nombre}`, pago_id: id, hecho_por: p.hecho_por || null });
     });
   },
 
@@ -306,10 +326,11 @@ const nube = {
     const c = await cliente();
     const { data: { session } } = await c.auth.getSession();
     if (!session) return null;
-    let r = await c.from("perfiles").select("id, nombre, rol, modo").eq("id", session.user.id).single();
-    // si todavía no se corrió el script 08 (no existe "modo"), entra igual en modo completo
+    let r = await c.from("perfiles").select("id, nombre, rol, modo, apariencia").eq("id", session.user.id).single();
+    // si todavía no se corrieron los scripts 10 (apariencia) u 08 (modo), entra igual
+    if (r.error) r = await c.from("perfiles").select("id, nombre, rol, modo").eq("id", session.user.id).single();
     if (r.error) r = await c.from("perfiles").select("id, nombre, rol").eq("id", session.user.id).single();
-    return { modo: "completo", ...ok(r) };
+    return { modo: "completo", apariencia: "oscuro", ...ok(r) };
   },
   async perfiles() { const c = await cliente(); return ok(await c.from("perfiles").select("id, nombre, rol, modo").order("nombre")); },
   async guardarModo(id, modo) {
@@ -318,6 +339,36 @@ const nube = {
     const r = ok(await c.from("perfiles").update({ modo }).eq("id", id).select("id"));
     if (!r.length) throw new Error("Falta correr el script 09 en Supabase para poder cambiar el modo");
   },
+  // Apariencia (oscuro/claro) de la cuenta, para las cuentas sin perfiles (el técnico).
+  // Si falta el script 10 no hay dónde guardarla: queda solo en este equipo.
+  async guardarApariencia(id, apariencia) {
+    const c = await cliente();
+    await c.from("perfiles").update({ apariencia }).eq("id", id);
+  },
+  // ---- Perfiles de la PC ("¿Quién anda ahí?", script 10) ----
+  // Los de la cuenta conectada. Si falta el script 10 devuelve [] y la app sigue como antes.
+  async operadores() {
+    const c = await cliente();
+    const r = await c.from("operadores").select("id, nombre, modo, apariencia, orden").eq("activo", true).order("orden").order("nombre");
+    return r.error ? [] : r.data;
+  },
+  // Todos (solo el técnico), con el nombre de la cuenta a la que pertenecen
+  async todosOperadores() {
+    const c = await cliente();
+    const filas = ok(await c.from("operadores").select("id, cuenta_id, nombre, modo, apariencia, orden, activo, perfiles(nombre)").order("orden").order("nombre"));
+    return filas.map(({ perfiles, ...o }) => ({ ...o, cuenta: perfiles?.nombre || "" }));
+  },
+  async ajustarOperador(id, cambios) {
+    const c = await cliente();
+    const r = ok(await c.from("operadores").update(cambios).eq("id", id).select("id"));
+    if (!r.length) throw new Error("No se pudo guardar el cambio del perfil");
+  },
+  async guardarOperador({ id, ...o }) {
+    const c = await cliente();
+    if (id) ok(await c.from("operadores").update(o).eq("id", id));
+    else ok(await c.from("operadores").insert(o));
+  },
+  async borrarOperador(id) { const c = await cliente(); ok(await c.from("operadores").delete().eq("id", id)); },
   async cargarVencimiento(id, fecha) { const c = await cliente(); ok(await c.rpc("cargar_vencimiento", { p_socio: id, p_vence: fecha })); },
   async cerrarCargaInicial() { const c = await cliente(); return ok(await c.rpc("cerrar_carga_inicial")); },
   async setClavePlanilla(clave) { const c = await cliente(); ok(await c.rpc("set_clave_planilla", { p_clave: clave })); },

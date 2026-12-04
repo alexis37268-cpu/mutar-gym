@@ -11,7 +11,13 @@ const dlg = $("#dlg");
 const dlgCuerpo = $("#dlg-cuerpo");
 
 let CFG = null;       // configuración (gimnasio + técnica)
-let SESION = null;    // { nombre, rol }
+let SESION = null;    // la cuenta conectada: { id, nombre, rol, modo, apariencia }
+let OPERADOR = null;  // el perfil elegido en "¿Quién anda ahí?" (Claudio, Lorena…), o null si la cuenta no tiene perfiles
+// Quién está usando la app: el perfil elegido o, si no hay perfiles, la cuenta.
+// De acá salen el nombre del saludo, el modo (simple/completo) y la apariencia.
+const yo = () => OPERADOR || SESION;
+// Firma de cobros y movimientos de caja (columna hecho_por, script 10)
+const firma = () => OPERADOR ? { hecho_por: OPERADOR.nombre } : {};
 let filtroSocios = "todos";
 let mesCaja = hoy().slice(0, 7);
 let busquedaSocios = "";   // se guarda para no perderla si la lista se actualiza sola
@@ -386,7 +392,7 @@ async function formPago(s) {
     try {
       await datos.registrarPago({ socio_id: s.id, plan_id: Number($("#plan").value), monto: Number($("#monto").value),
         medio: $("#medio").value, comprobante: $("#comp").value, nro_comprobante: $("#nro").value.trim() || null,
-        fecha: $("#fpago").value || hoy() });
+        fecha: $("#fpago").value || hoy(), ...firma() });
       cerrar(); aviso("Pago registrado"); render();
     } catch (err) { aviso(err.message); }
   };
@@ -795,7 +801,7 @@ async function vistaCaja() {
         <li class="fila">
           <span class="hora">${fechaCorta(m.fecha)}</span>
           <span class="info"><span class="nombre">${esc(m.categoria)}</span><br>
-            <span class="sub">${esc(m.descripcion || "")}${m.comprobante === "factura_arca" ? " · Factura" : ""}${cargado !== m.fecha ? ` · cargado el ${fechaCorta(cargado)}` : ""}</span></span>
+            <span class="sub">${esc(m.descripcion || "")}${m.comprobante === "factura_arca" ? " · Factura" : ""}${cargado !== m.fecha ? ` · cargado el ${fechaCorta(cargado)}` : ""}${m.hecho_por ? ` · ${esc(m.hecho_por)}` : ""}</span></span>
           <span class="monto ${m.tipo}">${signo[m.tipo]}${pesos(m.monto)}</span>
           ${m.pago_id ? "" : `<button class="btn chico" data-borrar="${m.id}" aria-label="Borrar movimiento">×</button>`}
         </li>`; }).join("")}</ul>`
@@ -832,6 +838,7 @@ async function descargarExcel(movs, titulo) {
     "Medio": m.medio || "", "Comprobante": m.comprobante === "factura_arca" ? "Factura ARCA" : "Interno",
     "Monto": (m.tipo === "gasto" || m.tipo === "retiro" ? -1 : 1) * Number(m.monto),
     "Cargado el": m.creado_el ? new Date(m.creado_el).toLocaleString("es-AR", { timeZone: "America/Argentina/Buenos_Aires" }) : "",
+    "Cargó": m.hecho_por || "",
   }));
   const suma = f => movs.filter(f).reduce((a, m) => a + Number(m.monto), 0);
   const resumen = [
@@ -845,7 +852,7 @@ async function descargarExcel(movs, titulo) {
   const libro = XLSX.utils.book_new();
   const h1 = XLSX.utils.aoa_to_sheet(resumen); h1["!cols"] = [{ wch: 30 }, { wch: 14 }];
   const h2 = XLSX.utils.json_to_sheet(filas);
-  h2["!cols"] = [{ wch: 11 }, { wch: 9 }, { wch: 16 }, { wch: 34 }, { wch: 13 }, { wch: 13 }, { wch: 12 }, { wch: 20 }];
+  h2["!cols"] = [{ wch: 11 }, { wch: 9 }, { wch: 16 }, { wch: 34 }, { wch: 13 }, { wch: 13 }, { wch: 12 }, { wch: 20 }, { wch: 12 }];
   XLSX.utils.book_append_sheet(libro, h1, "Resumen");
   XLSX.utils.book_append_sheet(libro, h2, "Movimientos");
   XLSX.writeFile(libro, `caja-${CFG.gym.nombre.replace(/\W+/g, "-").toLowerCase()}-${titulo.replace(" ", "-").toLowerCase()}.xlsx`);
@@ -885,7 +892,7 @@ function formMovimiento() {
     e.preventDefault();
     try {
       await datos.agregarMovimiento({ tipo, categoria: $("#cat").value, monto: Number($("#monto").value), fecha: $("#fecha").value,
-        medio: $("#medio").value, descripcion: $("#desc").value.trim(), comprobante: $("#comp").value });
+        medio: $("#medio").value, descripcion: $("#desc").value.trim(), comprobante: $("#comp").value, ...firma() });
       cerrar(); aviso("Movimiento guardado"); vistaCaja();
     } catch (err) { aviso(err.message); }
   };
@@ -962,6 +969,12 @@ async function vistaAjustes() {
     </section>
 
     <section class="seccion">
+      <div class="seccion-cab"><h2>Perfiles de la PC</h2><button class="btn chico" id="nuevo-perfil">Nuevo perfil</button></div>
+      <p class="ayuda">Varias personas con un mismo mail (por ejemplo Claudio y Lorena con la cuenta del gimnasio). Al abrir la app aparece «¿Quién anda ahí?» y cada uno entra con su modo y su apariencia. Cobros y movimientos quedan firmados con el nombre.</p>
+      <ul class="lista" id="perfiles-pc"><li class="fila"><span class="sub">Cargando…</span></li></ul>
+    </section>
+
+    <section class="seccion">
       <h2>Planilla de Google</h2>
       <p class="ayuda">La planilla del Gmail del gimnasio trae la caja todas las noches con una clave de solo lectura. Los pasos están en el repo, en <strong>planilla-google/LEEME.md</strong>.</p>
       <div class="acciones"><button class="btn" id="clave-planilla">${t.clave_planilla_hash ? "Generar clave nueva" : "Generar clave"}</button></div>
@@ -980,6 +993,15 @@ async function vistaAjustes() {
       <div class="acciones"><button class="btn" id="pantalla-completa">Pantalla completa (F11)</button></div>
       ${PROGRAMA?.version ? `<p class="ayuda">Versión ${esc(PROGRAMA.version)}</p>` : ""}
     </section>` : ""}
+
+    <section class="seccion">
+      <h2>Apariencia</h2>
+      <p class="ayuda">${OPERADOR ? `Se guarda para ${esc(OPERADOR.nombre)}.` : "Se guarda para este usuario."} También se cambia tocando el logo.</p>
+      <div class="apariencia">
+        <button class="btn" data-apariencia="oscuro" aria-pressed="false">Oscura</button>
+        <button class="btn" data-apariencia="claro" aria-pressed="false">Clara</button>
+      </div>
+    </section>
 
     <section class="seccion">
       <h2>Respaldo</h2>
@@ -1010,6 +1032,8 @@ async function vistaAjustes() {
     } catch (err) { aviso(err.message); }
   };
   $("#nuevo-plan").onclick = () => formPlan();
+  aplicarApariencia(document.documentElement.dataset.tema);   // marca el botón de la apariencia actual
+  vista.querySelectorAll("[data-apariencia]").forEach(b => b.onclick = () => cambiarApariencia(b.dataset.apariencia));
   if (esTecnico) ajustesTecnico(t);
   if (hayMusica()) {
     $("#inicio-win").onchange = e => alPrograma({ tipo: "inicio_windows", activo: e.target.checked });
@@ -1027,6 +1051,61 @@ async function vistaAjustes() {
     await datos.reiniciar(); CFG = await datos.config(); aplicarMarca(); aviso("Datos de prueba restaurados"); render();
   };
   else $("#salir").onclick = async () => { await datos.logout(); location.reload(); };
+}
+
+// Ajustes → Perfiles de la PC (solo el técnico)
+async function perfilesPC() {
+  const ul = $("#perfiles-pc"); if (!ul) return;
+  let ops, cuentas;
+  try { [ops, cuentas] = await Promise.all([datos.todosOperadores(), datos.perfiles()]); }
+  catch (err) {
+    ul.innerHTML = `<li class="fila"><span class="sub">${/operadores/.test(err.message) ? "Falta correr el script 10 en Supabase." : esc(err.message)}</span></li>`;
+    $("#nuevo-perfil").hidden = true; return;
+  }
+  cuentas = cuentas.filter(c => c.rol !== "tecnico");
+  ul.innerHTML = ops.length ? ops.map(o => `<li class="fila">
+      <span class="info"><span class="nombre">${esc(o.nombre)}</span><br><span class="sub">Cuenta: ${esc(o.cuenta)} · apariencia ${o.apariencia === "claro" ? "clara" : "oscura"}</span></span>
+      <select data-op-modo="${esc(o.id)}" aria-label="Modo de ${esc(o.nombre)}" style="width:auto">
+        <option value="completo" ${o.modo !== "simple" ? "selected" : ""}>Completo</option>
+        <option value="simple" ${o.modo === "simple" ? "selected" : ""}>Simple</option></select>
+      <button class="btn chico" data-op-editar="${esc(o.id)}">Editar</button></li>`).join("")
+    : `<li class="fila"><span class="sub">Todavía no hay perfiles: la cuenta entra directo, sin preguntar quién es.</span></li>`;
+  ul.querySelectorAll("[data-op-modo]").forEach(sel => sel.onchange = async () => {
+    try { await datos.ajustarOperador(sel.dataset.opModo, { modo: sel.value }); aviso("Modo guardado"); }
+    catch (err) { aviso(err.message); }
+  });
+  ul.querySelectorAll("[data-op-editar]").forEach(b => b.onclick = () => formPerfil(ops.find(o => o.id === b.dataset.opEditar), cuentas));
+  $("#nuevo-perfil").onclick = () => formPerfil({ modo: "completo", orden: ops.length + 1 }, cuentas);
+}
+function formPerfil(o, cuentas) {
+  if (!cuentas.length) return aviso("Primero tiene que existir la cuenta del gimnasio (usuario dueño)");
+  abrir(`
+    <div class="dlg-cab"><h2>${o.id ? "Editar perfil" : "Nuevo perfil"}</h2><button class="btn chico cerrar" data-cerrar type="button">Cancelar</button></div>
+    <form id="fpf">
+      <div class="campo"><label for="pf-nombre">Nombre</label><input id="pf-nombre" required maxlength="30" value="${esc(o.nombre || "")}" placeholder="Lorena"></div>
+      <div class="campo"><label for="pf-cuenta">Cuenta (mail con el que entra)</label>
+        <select id="pf-cuenta">${cuentas.map(c => `<option value="${esc(c.id)}" ${c.id === o.cuenta_id ? "selected" : ""}>${esc(c.nombre)} (${esc(c.rol)})</option>`).join("")}</select></div>
+      <div class="dos">
+        <div class="campo"><label for="pf-modo">Modo</label>
+          <select id="pf-modo"><option value="completo" ${o.modo !== "simple" ? "selected" : ""}>Completo</option><option value="simple" ${o.modo === "simple" ? "selected" : ""}>Simple</option></select></div>
+        <div class="campo"><label for="pf-orden">Orden en la pantalla</label><input id="pf-orden" type="number" min="0" max="99" value="${o.orden ?? 0}"></div>
+      </div>
+      <div class="acciones"><button class="btn primario">Guardar</button>
+        ${o.id ? `<button class="btn peligro" type="button" id="pf-borrar">Borrar perfil</button>` : ""}</div>
+    </form>`);
+  $("#fpf").onsubmit = async e => {
+    e.preventDefault();
+    try {
+      await datos.guardarOperador({ id: o.id, nombre: $("#pf-nombre").value.trim(), cuenta_id: $("#pf-cuenta").value,
+        modo: $("#pf-modo").value, orden: Number($("#pf-orden").value) || 0 });
+      cerrar(); aviso("Perfil guardado"); perfilesPC();
+    } catch (err) { aviso(err.message); }
+  };
+  if (o.id) $("#pf-borrar").onclick = async () => {
+    if (!confirm(`¿Borrar el perfil de ${o.nombre}? Lo que ya cargó queda firmado con su nombre.`)) return;
+    try { await datos.borrarOperador(o.id); cerrar(); aviso("Perfil borrado"); perfilesPC(); }
+    catch (err) { aviso(err.message); }
+  };
 }
 
 // Partes de Ajustes que solo ve el técnico
@@ -1050,6 +1129,8 @@ async function ajustesTecnico(t) {
       catch (err) { aviso(err.message); }
     });
   } catch (err) { $("#usuarios").innerHTML = `<li class="fila"><span class="sub">${esc(err.message)}</span></li>`; }
+  // perfiles de la PC ("¿Quién anda ahí?")
+  perfilesPC();
   // clave de la planilla: se muestra UNA vez (la base guarda solo su huella)
   $("#clave-planilla").onclick = async () => {
     if (t.clave_planilla_hash && !confirm("La clave anterior deja de funcionar y hay que pegar la nueva en la planilla. ¿Seguir?")) return;
@@ -1269,7 +1350,7 @@ async function vistaSimple() {
   const fecha = new Date().toLocaleDateString("es-AR", { weekday: "long", day: "numeric", month: "long", timeZone: "America/Argentina/Buenos_Aires" });
   vista.innerHTML = `
     <section class="seccion simple">
-      <h1>Hola, ${esc(SESION.nombre)}</h1>
+      <h1>Hola, ${esc(yo().nombre)}</h1>
       <p class="adentro">${esc(fecha.charAt(0).toUpperCase() + fecha.slice(1))} · <strong>${adentro}</strong> ${adentro === 1 ? "persona entrenando" : "personas entrenando"}</p>
       <div class="botonera">
         <button class="boton-grande" id="s-nuevo"><span class="ico">＋</span>Nuevo socio</button>
@@ -1414,7 +1495,7 @@ function pintarTema() {
 function vistaMusica() {
   vista.innerHTML = `
     <section class="seccion musica">
-      ${SESION?.modo === "simple" ? `<a class="btn volver" href="#inicio">← Volver al inicio</a>` : ""}
+      ${yo()?.modo === "simple" ? `<a class="btn volver" href="#inicio">← Volver al inicio</a>` : ""}
       <div id="suena" class="suena"></div>
       <div id="musica-area" class="musica-area"><p class="vacio">Cargando YouTube Music…</p></div>
     </section>`;
@@ -1438,9 +1519,103 @@ function ubicarMusica() {
 // =====================================================================
 const VISTAS = { hoy: vistaHoy, socios: vistaSocios, caja: vistaCaja, ajustes: vistaAjustes, entrada: vistaEntrada, musica: vistaMusica };
 
+// =====================================================================
+// APARIENCIA: oscura o clara. Se cambia tocando el logo o desde Ajustes.
+// Queda guardada en el perfil (o en la cuenta si no hay perfiles) y además
+// en este equipo, para que la próxima vez arranque sin parpadear.
+// =====================================================================
+function aplicarApariencia(a) {
+  const tema = a === "claro" ? "claro" : "oscuro";
+  document.documentElement.dataset.tema = tema;
+  try { localStorage.setItem("apariencia", tema); } catch { /* sin almacenamiento: no pasa nada */ }
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = tema === "claro" ? "#151617" : "#0A0B0D";
+  const titulo = tema === "oscuro" ? "Pasar a apariencia clara" : "Pasar a apariencia oscura";
+  document.querySelectorAll(".logo-tema").forEach(l => { l.title = titulo; if (l.id === "gym-logo") l.alt = titulo; });
+  document.querySelectorAll("[data-apariencia]").forEach(b => b.setAttribute("aria-pressed", b.dataset.apariencia === tema));
+}
+async function cambiarApariencia(a) {
+  const quien = yo();
+  if (!quien) return;
+  quien.apariencia = a;
+  aplicarApariencia(a);
+  try {
+    if (OPERADOR) await datos.ajustarOperador(OPERADOR.id, { apariencia: a });
+    else await datos.guardarApariencia(SESION.id, a);
+  } catch { /* si no se pudo guardar en la base, igual queda en este equipo */ }
+}
+function ligarLogos() {
+  document.querySelectorAll(".logo-tema").forEach(l => {
+    const alternar = () => {
+      if (document.body.classList.contains("eligiendo")) return;
+      const nuevo = document.documentElement.dataset.tema === "oscuro" ? "claro" : "oscuro";
+      cambiarApariencia(nuevo);
+      aviso(nuevo === "oscuro" ? "Apariencia oscura" : "Apariencia clara");
+    };
+    l.addEventListener("click", alternar);
+    l.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); alternar(); } });
+  });
+}
+// La primera vez en este equipo se avisa que el logo cambia la apariencia
+function pistaLogo() {
+  try {
+    if (localStorage.getItem("pista-logo")) return;
+    localStorage.setItem("pista-logo", "1");
+  } catch { return; }
+  setTimeout(() => aviso("Tip: tocá el logo para cambiar entre oscuro y claro"), 1200);
+}
+
+// =====================================================================
+// ¿QUIÉN ANDA AHÍ? Una cuenta (el mail del gimnasio), varios perfiles.
+// Se pregunta cada vez que se abre la app; el elegido queda hasta cerrarla
+// (sessionStorage). Cada perfil tiene su modo y su apariencia.
+// =====================================================================
+let PERFILES = [];
+function vistaQuien(alElegir) {
+  TURNO++;
+  document.body.classList.add("eligiendo");
+  document.body.classList.remove("modo-simple", "modo-kiosco");
+  if (dlg.open) dlg.close();
+  vista.className = "";
+  vista.innerHTML = `
+    <section class="quien">
+      <img class="quien-logo" src="${esc(CFG.gym.logo_url || "logo-192.png")}" alt="" width="120" height="120">
+      <h1>¿Quién anda ahí?</h1>
+      <div class="quien-lista">${PERFILES.map(o => `
+        <button class="quien-perfil" data-op="${esc(o.id)}">
+          <span class="avatar" aria-hidden="true">${esc(o.nombre.trim().charAt(0).toUpperCase())}</span>
+          <strong>${esc(o.nombre)}</strong>
+          <small>Modo ${o.modo === "simple" ? "simple" : "completo"}</small>
+        </button>`).join("")}</div>
+      ${MODO === "demo" ? "" : `<div class="quien-pie"><button class="btn chico" id="q-salir">Cerrar sesión</button></div>`}
+    </section>`;
+  vista.querySelectorAll("[data-op]").forEach(b => b.onclick = () => {
+    OPERADOR = PERFILES.find(o => o.id === b.dataset.op);
+    try { sessionStorage.setItem("operador", OPERADOR.id); } catch { /* sin almacenamiento */ }
+    document.body.classList.remove("eligiendo");
+    aplicarApariencia(OPERADOR.apariencia);
+    alElegir();
+  });
+  if (MODO !== "demo") $("#q-salir").onclick = async () => { try { sessionStorage.removeItem("operador"); } catch {} await datos.logout(); location.reload(); };
+}
+// Botón con el nombre del perfil arriba a la derecha: tocarlo vuelve a "¿Quién anda ahí?"
+function botonQuien() {
+  const b = $("#quien-btn");
+  if (!b) return;
+  b.hidden = !OPERADOR || PERFILES.length < 2;
+  if (b.hidden) return;
+  b.innerHTML = `<span class="avatar-mini" aria-hidden="true">${esc(OPERADOR.nombre.trim().charAt(0).toUpperCase())}</span><span class="largo">${esc(OPERADOR.nombre)} · cambiar</span>`;
+  b.setAttribute("aria-label", `Usando como ${OPERADOR.nombre}. Cambiar de perfil`);
+  b.onclick = () => {
+    OPERADOR = null;
+    try { sessionStorage.removeItem("operador"); } catch {}
+    vistaQuien(() => { location.hash = yo().modo === "simple" ? "#inicio" : "#hoy"; render(); });
+  };
+}
+
 // Qué pantalla corresponde a la dirección (#hoy, #socios...) según el modo del usuario
 function vistaActual() {
-  const simple = SESION?.modo === "simple";
+  const simple = yo()?.modo === "simple";
   let tab = location.hash.slice(1) || (simple ? "inicio" : "hoy");
   if (simple && !["inicio", "entrada", "musica"].includes(tab)) tab = "inicio";
   if (tab === "musica" && !hayMusica()) tab = simple ? "inicio" : "hoy";
@@ -1450,18 +1625,20 @@ function vistaActual() {
 const hayMusica = () => !!window.chrome?.webview;   // la pestaña Música solo existe dentro del programa de Windows (.exe)
 
 // Botón de arriba a la derecha para pasar de modo simple a completo y al revés.
-// Queda guardado en el perfil del usuario (la próxima vez entra igual).
+// Queda guardado en el perfil (Claudio, Lorena) o, si no hay perfiles, en la
+// cuenta. La próxima vez entra igual.
 function botonModo() {
   const b = $("#cambiar-modo");
   if (!SESION || !b) return;
-  const simple = SESION.modo === "simple";
+  const simple = yo().modo === "simple";
   b.hidden = false;
-  b.textContent = simple ? "Pasar a modo completo" : "Pasar a modo simple";
+  b.innerHTML = `<span class="largo">Pasar a </span>modo ${simple ? "completo" : "simple"}`;
   b.onclick = async () => {
     const nuevo = simple ? "completo" : "simple";
     try {
-      await datos.guardarModo(SESION.id, nuevo);
-      SESION.modo = nuevo;
+      if (OPERADOR) await datos.ajustarOperador(OPERADOR.id, { modo: nuevo });
+      else await datos.guardarModo(SESION.id, nuevo);
+      yo().modo = nuevo;
       location.hash = nuevo === "simple" ? "#inicio" : "#hoy";
       render();
       aviso(nuevo === "simple" ? "Modo simple: botones grandes" : "Modo completo: todas las pestañas");
@@ -1474,8 +1651,9 @@ function botonModo() {
 async function render() {
   TURNO++;
   const [tab, fn] = vistaActual();
-  document.body.classList.toggle("modo-simple", SESION?.modo === "simple");
+  document.body.classList.toggle("modo-simple", yo()?.modo === "simple");
   botonModo();
+  botonQuien();
   document.querySelectorAll(".tabs a").forEach(a => a.dataset.tab === tab ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
   if (dlg.open) dlg.close();   // al cambiar de pestaña no queda una ficha abierta encima
   vista.className = "";
@@ -1492,7 +1670,7 @@ async function render() {
   try { await fn(); } catch (err) { vista.innerHTML = `<p class="vacio">No se pudo cargar: ${esc(err.message)}. Revisá la conexión y volvé a intentar.</p>`; }
 }
 
-window.addEventListener("hashchange", () => { render(); vista.focus(); });
+window.addEventListener("hashchange", () => { if (document.body.classList.contains("eligiendo")) return; render(); vista.focus(); });
 
 // Llegaron datos nuevos de la base (actualización por detrás): se redibuja
 // la pestaña actual, salvo que el usuario esté escribiendo o con una ficha
@@ -1501,7 +1679,7 @@ let redibujoPendiente = false, redibujoT = null;
 function redibujarSiSePuede() {
   const [tab, fn] = vistaActual();
   const escribiendo = document.activeElement && vista.contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
-  if (!SESION || tab === "entrada") return;
+  if (!SESION || tab === "entrada" || document.body.classList.contains("eligiendo")) return;
   if (dlg.open || escribiendo) { redibujoPendiente = true; return; }
   redibujoPendiente = false;
   const y = window.scrollY;
@@ -1519,9 +1697,20 @@ vista.addEventListener("focusout", () => { if (redibujoPendiente) setTimeout(red
   if (!SESION) return vistaLogin();
   CFG = await datos.config();
   aplicarMarca();
+  aplicarApariencia(SESION.apariencia);
+  ligarLogos();
   datos.precargar();   // pide por detrás los datos de todas las pestañas
   iniciarPrograma();
-  render();
+  // Perfiles de la cuenta (si no hay, o falta el script 10, se entra directo como siempre)
+  PERFILES = await datos.operadores().catch(() => []);
+  const arrancar = () => { render(); pistaLogo(); };
+  if (PERFILES.length) {
+    let guardado = null;
+    try { guardado = sessionStorage.getItem("operador"); } catch {}
+    OPERADOR = PERFILES.find(o => o.id === guardado) || (PERFILES.length === 1 ? PERFILES[0] : null);
+    if (OPERADOR) { aplicarApariencia(OPERADOR.apariencia); arrancar(); }
+    else vistaQuien(arrancar);
+  } else arrancar();
   iniciarAvisos();
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 })();
