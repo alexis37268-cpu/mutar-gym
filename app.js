@@ -437,6 +437,9 @@ async function formRutina(r, s, diaInicial = 1) {
   await catalogo();
   const ejs = r.ejercicios.map(e => ({ ...e, dia: e.dia || 1 }));
   let dia = diaInicial;
+  // Días de entrada: los del plan del socio (3 veces por semana = 3 días); "+ Día" suma más, hasta 6
+  const planSocio = await datos.planes().then(ps => ps.find(p => p.id === s.plan_id)).catch(() => null);
+  let diasVisibles = Math.min(6, Math.max(planSocio?.dias_por_semana || 1, dia, ...ejs.map(e => e.dia)));
   abrir(`
     <div class="dlg-cab"><h2>Rutina de ${esc(s.nombre)}</h2>
       <button class="btn chico cerrar" data-cerrar type="button">Cancelar</button></div>
@@ -454,12 +457,11 @@ async function formRutina(r, s, diaInicial = 1) {
 
   const lista = $("#ejs");
   const pintarDias = () => {
-    // se muestran los días que tienen algo + uno más vacío (hasta 6)
-    const hasta = Math.min(6, Math.max(dia, ...ejs.map(e => e.dia), 0) + 1);
-    $("#dias").innerHTML = Array.from({ length: hasta }, (_, i) => i + 1).map(d => {
+    diasVisibles = Math.min(6, Math.max(diasVisibles, dia, ...ejs.map(e => e.dia)));
+    $("#dias").innerHTML = Array.from({ length: diasVisibles }, (_, i) => i + 1).map(d => {
       const n = ejs.filter(e => e.dia === d).length;
       return `<button type="button" data-dia="${d}" aria-pressed="${d === dia}">Día ${d}${n ? ` <small>(${n})</small>` : ""}</button>`;
-    }).join("");
+    }).join("") + (diasVisibles < 6 ? `<button type="button" data-mas-dia title="Agregar otro día">+ Día</button>` : "");
   };
   const pintar = () => {
     pintarDias();
@@ -480,7 +482,10 @@ async function formRutina(r, s, diaInicial = 1) {
         </div>
       </li>`).join("") : `<li class="vacio">Día ${dia} sin ejercicios. Tocá «Elegir del catálogo» para sumarle.</li>`;
   };
-  $("#dias").onclick = e => { const b = e.target.closest("[data-dia]"); if (b) { dia = Number(b.dataset.dia); pintar(); } };
+  $("#dias").onclick = e => {
+    if (e.target.closest("[data-mas-dia]")) { diasVisibles++; dia = diasVisibles; pintar(); return; }
+    const b = e.target.closest("[data-dia]"); if (b) { dia = Number(b.dataset.dia); pintar(); }
+  };
   lista.addEventListener("input", e => {
     const li = e.target.closest("[data-i]"); if (!li) return;
     const k = e.target.dataset.k; ejs[li.dataset.i][k] = k === "series" ? (e.target.value ? Number(e.target.value) : null) : e.target.value;
@@ -615,10 +620,8 @@ async function imprimirRutinas(s, rutinas) {
   hoja.innerHTML = rutinas.map(r => {
     const dias = diasDe(r);
     const apaisada = dias.length >= 4;
-    // si hay pocos días, cada columna se parte en sub-columnas para aprovechar la hoja
-    const sub = dias.length === 1 ? 3 : dias.length === 2 ? 2 : 1;
     return `
-    <section class="imp-hoja ${apaisada ? "apaisada" : ""}" style="--dias:${dias.length};--sub:${sub};--img:26mm;--letra:10pt">
+    <section class="imp-hoja ${apaisada ? "apaisada" : ""}" style="--dias:${dias.length};--img:26mm;--letra:10pt">
      <div class="imp-contenido">
       <header class="imp-cab">
         <img src="${esc(CFG.gym.logo_url || "logo-192.png")}" alt="">

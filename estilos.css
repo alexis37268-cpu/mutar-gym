@@ -329,9 +329,13 @@ dialog::backdrop { background: rgba(35,39,43,.55); }
 #impresion .imp-cab h1 { font-size: 17pt; }
 #impresion .imp-cab p { font-size: 9pt; color: #444; }
 #impresion .imp-cab h2 { margin-left: auto; font-size: 14pt; text-align: right; max-width: 45%; }
-#impresion .imp-dias { display: grid; grid-template-columns: repeat(var(--dias), 1fr); gap: 3mm; align-items: start; }
+/* una columna por día, separadas por una línea vertical */
+#impresion .imp-dias { display: grid; grid-template-columns: repeat(var(--dias), minmax(0, 1fr)); align-items: stretch; }
+#impresion .imp-dia { padding: 0 3mm; min-width: 0; }
+#impresion .imp-dia + .imp-dia { border-left: 1.5px solid #151617; }
+#impresion .imp-dia:first-child { padding-left: 0; }
+#impresion .imp-dia:last-child { padding-right: 0; }
 #impresion .imp-dia-tit { font-size: 15pt; color: #000; border-bottom: 2.5px solid #151617; padding-bottom: .5mm; margin-bottom: 2mm; }
-#impresion .imp-flujo { column-count: var(--sub); column-gap: 3mm; }
 #impresion .imp-grupo { font-size: calc(var(--letra) * 1.05); margin: 0 0 1.2mm; padding: .5mm 0 0 1.5mm; border-left: 3px solid #01BC60; break-after: avoid; break-inside: avoid; }
 #impresion .imp-ej { border: 1px solid #bbb; border-radius: 2mm; padding: 1.3mm; margin-bottom: 2mm; display: grid; gap: .5mm;
   font-size: var(--letra); line-height: 1.15; break-inside: avoid; }
