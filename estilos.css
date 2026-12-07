@@ -250,6 +250,28 @@ input[type="search"] { background: var(--sup); }
 .ley-monto { font-weight: 600; font-variant-numeric: tabular-nums; }
 .ley-pct { color: var(--goma); text-align: right; font-variant-numeric: tabular-nums; }
 @media (max-width: 520px) { .torta-caja { grid-template-columns: 1fr; } .torta { max-width: 220px; margin: 0 auto; } }
+/* Caja: lo de hoy, barras por día y tabla por día */
+.hoy-caja { margin: 0; font-size: 1rem; color: var(--goma); }
+.hoy-caja strong { color: var(--grafito); font-family: var(--titulos); font-size: 1.25rem; }
+.caja-dias { background: var(--sup); border: 1px solid var(--linea); border-radius: 10px; padding: 1rem 1rem .4rem; }
+.caja-dias .ayuda { font-size: .85rem; color: var(--goma); margin: .4rem 0 0; }
+.barras { width: 100%; height: auto; display: block; }
+.barras rect { fill: var(--marca); cursor: pointer; transition: opacity .15s; }
+.barras rect.hoy { fill: var(--marca-osc); }
+.barras rect:hover, .barras rect:focus-visible { opacity: .8; outline: none; }
+.barras rect.apagada { opacity: .25; }
+.barras-base { stroke: var(--linea); stroke-width: 1; }
+.barras-dia { font: 500 5.5px var(--texto); fill: var(--goma); }
+.tabla-scroll { overflow-x: auto; background: var(--sup); border: 1px solid var(--linea); border-radius: 10px; }
+.tabla-dias { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: .92rem; }
+.tabla-dias th, .tabla-dias td { padding: .5rem .7rem; text-align: right; white-space: nowrap; }
+.tabla-dias th:first-child, .tabla-dias td:first-child, .tabla-dias th:last-child, .tabla-dias td:last-child { text-align: left; }
+.tabla-dias th { font-weight: 600; color: var(--goma); font-size: .82rem; border-bottom: 1px solid var(--linea); }
+.tabla-dias tbody tr { cursor: pointer; }
+.tabla-dias tbody tr + tr td { border-top: 1px solid var(--linea); }
+.tabla-dias tbody tr:hover, .tabla-dias tbody tr:focus-visible { background: var(--tiza); outline: none; }
+.tabla-dias tbody tr.elegido { background: var(--tiza); box-shadow: inset 4px 0 0 var(--marca); }
+.tabla-dias td.negativo { color: var(--rojo); }
 .mes { display: flex; align-items: center; gap: .5rem; }
 .mes h2 { min-width: 9ch; text-align: center; }
 
@@ -443,6 +465,14 @@ body.modo-simple .tabs { display: none; }
   background-color: var(--marca); background-image: var(--deg-marca); color: var(--marca-tinta); font-size: 2rem;
   box-shadow: 0 4px 10px color-mix(in srgb, var(--marca) 35%, transparent), inset 0 1px 0 rgba(255,255,255,.5); }
 .boton-grande small { font: 500 .95rem var(--texto); color: var(--goma); }
+/* Modo simple: plata de hoy + semáforo de socios */
+.hoy-simple { display: grid; grid-template-columns: minmax(180px, 1fr) 2fr; gap: 1rem; align-items: center;
+  background: var(--sup); border: 1px solid var(--linea); border-radius: 18px; padding: 1rem 1.2rem; }
+.hoy-plata { display: grid; gap: .15rem; }
+.hoy-plata span { color: var(--goma); font-size: 1rem; }
+.hoy-plata strong { font: 700 2.2rem var(--titulos); font-variant-numeric: tabular-nums; }
+.hoy-plata small { color: var(--goma); font-size: .95rem; }
+@media (max-width: 560px) { .hoy-simple { grid-template-columns: 1fr; } }
 
 /* ===== Música (programa de Windows) ===== */
 main.ancho { max-width: none; }

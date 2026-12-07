@@ -721,6 +721,57 @@ const PORCIONES = [
   { k: "socios",  nombre: "Aportes y retiros", color: "#8A6FB0", es: m => m.tipo === "aporte" || m.tipo === "retiro" },
 ];
 let filtroCaja = null;   // porción tocada en la torta (filtra la lista)
+let diaCaja = null;      // día tocado en las barras o en la tabla por día (filtra la lista)
+
+// Resumen por día: una fila por cada día con movimientos (los aportes y
+// retiros no cuentan: no son plata que genera el gimnasio).
+// Devuelve [{ fecha, cuotas, otros, ingresos, gastos, neto, cobros, quienes }] del más nuevo al más viejo.
+function porDia(movs) {
+  const dias = {};
+  movs.forEach(m => {
+    if (m.tipo !== "ingreso" && m.tipo !== "gasto") return;
+    const d = dias[m.fecha] || (dias[m.fecha] = { fecha: m.fecha, cuotas: 0, otros: 0, gastos: 0, cobros: 0, quienes: new Set() });
+    const v = Number(m.monto);
+    if (m.tipo === "gasto") d.gastos += v;
+    else { m.categoria === "Cuota" ? d.cuotas += v : d.otros += v; d.cobros++; }
+    if (m.hecho_por) d.quienes.add(m.hecho_por);
+  });
+  return Object.values(dias)
+    .map(d => ({ ...d, ingresos: d.cuotas + d.otros, neto: d.cuotas + d.otros - d.gastos, quienes: [...d.quienes].join(", ") }))
+    .sort((a, b) => b.fecha.localeCompare(a.fecha));
+}
+
+// Lo que entró hoy (para la tarjeta "Hoy" de la caja y del modo simple)
+function cajaDeHoy(movs) {
+  const d = porDia(movs.filter(m => m.fecha === hoy()))[0];
+  return { ingresos: d?.ingresos || 0, cobros: d?.cobros || 0 };
+}
+
+// Barras de ingresos por día del mes: una barra por día (hasta hoy si es el mes actual).
+// Cada barra se toca para ver los movimientos de ese día.
+function barrasDias(dias, anio, mes) {
+  const ultimo = new Date(Date.UTC(anio, mes, 0)).getUTCDate();
+  const esEste = `${anio}-${String(mes).padStart(2, "0")}` === hoy().slice(0, 7);
+  const hasta = esEste ? Number(hoy().slice(8, 10)) : ultimo;
+  const porFecha = Object.fromEntries(dias.map(d => [d.fecha, d]));
+  const max = Math.max(0, ...dias.map(d => d.ingresos));
+  if (!max) return `<p class="vacio">Todavía no hay ingresos este mes.</p>`;
+  const AN = 12, ALTO = 60, BASE = ALTO + 4;   // ancho de cada día, alto máximo de barra
+  const barras = [];
+  for (let n = 1; n <= ultimo; n++) {
+    const fecha = `${anio}-${String(mes).padStart(2, "0")}-${String(n).padStart(2, "0")}`;
+    const d = porFecha[fecha], monto = d?.ingresos || 0;
+    const h = monto ? Math.max(3, monto / max * ALTO) : 0;
+    const x = (n - 1) * AN;
+    const clase = diaCaja && diaCaja !== fecha ? "apagada" : "";
+    if (monto) barras.push(`<rect x="${x + 2}" y="${BASE - h}" width="${AN - 4}" height="${h}" rx="2" class="${clase}${fecha === hoy() ? " hoy" : ""}"
+      data-dia="${fecha}" tabindex="0" role="button" aria-label="${fechaCorta(fecha)}: ${pesos(monto)}"><title>${fechaCorta(fecha)}: ${pesos(monto)} · ${d.cobros} ${d.cobros === 1 ? "cobro" : "cobros"}</title></rect>`);
+    if (n === 1 || n % 5 === 0 || n === hasta) barras.push(`<text x="${x + AN / 2}" y="${BASE + 10}" text-anchor="middle" class="barras-dia">${n}</text>`);
+  }
+  return `<svg viewBox="0 0 ${ultimo * AN} ${BASE + 13}" class="barras" aria-label="Ingresos de cada día del mes">
+    <line x1="0" x2="${ultimo * AN}" y1="${BASE}" y2="${BASE}" class="barras-base"/>${barras.join("")}</svg>
+    <p class="ayuda">Barra más alta: ${pesos(max)}. Tocá una barra o una fila para ver los movimientos de ese día.</p>`;
+}
 
 // Torta en SVG: cada porción es un arco; se toca para filtrar
 function torta(partes) {
@@ -767,7 +818,10 @@ async function vistaCaja() {
   const total = partes.reduce((a, p) => a + p.monto, 0);
   const signo = { ingreso: "+", aporte: "+", gasto: "−", retiro: "−" };
   const resultado = ingresos - gastos;
-  const lista = filtroCaja ? movs.filter(PORCIONES.find(p => p.k === filtroCaja).es) : movs;
+  const lista = movs.filter(m => (!filtroCaja || PORCIONES.find(p => p.k === filtroCaja).es(m)) && (!diaCaja || m.fecha === diaCaja));
+  const dias = porDia(movs);
+  const esEsteMes = mesCaja === hoy().slice(0, 7);
+  const deHoy = cajaDeHoy(movs);
 
   vista.innerHTML = `
     <section class="seccion">
@@ -782,6 +836,7 @@ async function vistaCaja() {
         <h2>${MESES[mes - 1]} ${anio}</h2>
         <button class="btn chico" id="sig" aria-label="Mes siguiente" ${mesCaja >= hoy().slice(0, 7) ? "disabled" : ""}>›</button>
       </div>
+      ${esEsteMes ? `<p class="hoy-caja">Hoy entraron <strong>${pesos(deHoy.ingresos)}</strong> en ${deHoy.cobros} ${deHoy.cobros === 1 ? "cobro" : "cobros"}</p>` : ""}
       <div class="balance">
         <div><span>Ingresos</span><strong>${pesos(ingresos)}</strong>${comparar(ingresos, ingAnt, true)}</div>
         <div><span>Gastos</span><strong>${pesos(gastos)}</strong>${comparar(gastos, gasAnt, false)}</div>
@@ -800,8 +855,20 @@ async function vistaCaja() {
       <p class="desglose">Con factura ARCA: ${pesos(facturado)} · Con recibo interno: ${pesos(ingresos - facturado)}</p>
     </section>
     <section class="seccion">
-      <div class="seccion-cab"><h2>Movimientos${filtroCaja ? `: ${PORCIONES.find(p => p.k === filtroCaja).nombre}` : ""}</h2>
-        ${filtroCaja ? `<button class="btn chico" id="ver-todos">Ver todos</button>` : ""}</div>
+      <div class="seccion-cab"><h2>Ingresos por día</h2></div>
+      <div class="caja-dias">${barrasDias(dias, anio, mes)}</div>
+      ${dias.length ? `<div class="tabla-scroll"><table class="tabla-dias">
+        <thead><tr><th>Día</th><th>Cuotas</th><th>Otros ingresos</th><th>Gastos</th><th>Neto</th><th>Cobros</th><th>Cargó</th></tr></thead>
+        <tbody>${dias.map(d => `<tr data-dia="${d.fecha}" tabindex="0" class="${diaCaja === d.fecha ? "elegido" : ""}">
+          <td>${fechaCorta(d.fecha)}</td><td>${pesos(d.cuotas)}</td><td>${pesos(d.otros)}</td>
+          <td>${d.gastos ? "−" + pesos(d.gastos) : pesos(0)}</td>
+          <td class="${d.neto < 0 ? "negativo" : ""}"><strong>${d.neto < 0 ? "−" + pesos(-d.neto) : pesos(d.neto)}</strong></td>
+          <td>${d.cobros}</td><td>${esc(d.quienes || "—")}</td></tr>`).join("")}</tbody>
+      </table></div>` : ""}
+    </section>
+    <section class="seccion">
+      <div class="seccion-cab"><h2>Movimientos${filtroCaja ? `: ${PORCIONES.find(p => p.k === filtroCaja).nombre}` : ""}${diaCaja ? ` del ${fechaCorta(diaCaja)}` : ""}</h2>
+        ${filtroCaja || diaCaja ? `<button class="btn chico" id="ver-todos">Ver todos</button>` : ""}</div>
       ${lista.length ? `<ul class="lista">${lista.map(m => {
         const cargado = m.creado_el ? new Date(m.creado_el).toLocaleDateString("en-CA", { timeZone: "America/Argentina/Buenos_Aires" }) : m.fecha;
         return `
@@ -815,7 +882,7 @@ async function vistaCaja() {
       : `<p class="vacio">No hay movimientos ${filtroCaja ? "de este tipo " : ""}este mes. Las cuotas cobradas se anotan solas; los gastos y otras ventas se cargan con «Anotar movimiento».</p>`}
     </section>`;
 
-  const mover = n => { const d = new Date(Date.UTC(anio, mes - 1 + n, 1)); mesCaja = d.toISOString().slice(0, 7); filtroCaja = null; vistaCaja(); };
+  const mover = n => { const d = new Date(Date.UTC(anio, mes - 1 + n, 1)); mesCaja = d.toISOString().slice(0, 7); filtroCaja = null; diaCaja = null; vistaCaja(); };
   $("#ant").onclick = () => mover(-1);
   $("#sig").onclick = () => mover(1);
   $("#anotar").onclick = formMovimiento;
@@ -826,7 +893,13 @@ async function vistaCaja() {
     el.addEventListener("click", () => elegir(el.dataset.porcion));
     el.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); elegir(el.dataset.porcion); } });
   });
-  if (filtroCaja) $("#ver-todos").onclick = () => elegir(filtroCaja);
+  if (filtroCaja || diaCaja) $("#ver-todos").onclick = () => { filtroCaja = null; diaCaja = null; vistaCaja(); };
+  // tocar un día (barra o fila) filtra la lista; tocarlo otra vez lo saca
+  const elegirDia = f => { diaCaja = diaCaja === f ? null : f; vistaCaja(); };
+  vista.querySelectorAll("[data-dia]").forEach(el => {
+    el.addEventListener("click", () => elegirDia(el.dataset.dia));
+    el.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); elegirDia(el.dataset.dia); } });
+  });
   vista.querySelectorAll("[data-borrar]").forEach(b => b.onclick = async () => {
     if (!confirm("¿Borrar este movimiento?")) return;
     try { await datos.borrarMovimiento(Number(b.dataset.borrar)); aviso("Movimiento borrado"); vistaCaja(); }
@@ -834,7 +907,7 @@ async function vistaCaja() {
   });
 }
 
-// Excel del mes: hoja "Resumen" + hoja "Movimientos" (librería SheetJS)
+// Excel del mes: hojas "Resumen", "Movimientos" y "Por día" (librería SheetJS)
 async function descargarExcel(movs, titulo) {
   aviso("Armando el Excel…");
   const XLSX = await import("https://cdn.jsdelivr.net/npm/xlsx@0.18.5/+esm");
@@ -862,6 +935,12 @@ async function descargarExcel(movs, titulo) {
   h2["!cols"] = [{ wch: 11 }, { wch: 9 }, { wch: 16 }, { wch: 34 }, { wch: 13 }, { wch: 13 }, { wch: 12 }, { wch: 20 }, { wch: 12 }];
   XLSX.utils.book_append_sheet(libro, h1, "Resumen");
   XLSX.utils.book_append_sheet(libro, h2, "Movimientos");
+  const h3 = XLSX.utils.json_to_sheet(porDia(movs).reverse().map(d => ({
+    "Día": d.fecha.split("-").reverse().join("/"), "Cuotas": d.cuotas, "Otros ingresos": d.otros, "Ingresos": d.ingresos,
+    "Gastos": -d.gastos, "Neto": d.neto, "Cobros": d.cobros, "Cargó": d.quienes,
+  })));
+  h3["!cols"] = [{ wch: 11 }, { wch: 12 }, { wch: 14 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 8 }, { wch: 18 }];
+  XLSX.utils.book_append_sheet(libro, h3, "Por día");
   XLSX.writeFile(libro, `caja-${CFG.gym.nombre.replace(/\W+/g, "-").toLowerCase()}-${titulo.replace(" ", "-").toLowerCase()}.xlsx`);
 }
 
@@ -1350,8 +1429,12 @@ function vistaLogin() {
 // =====================================================================
 async function vistaSimple() {
   const mio = TURNO;
-  const accesos = await datos.accesosHoy();
+  const [accesos, socios, caja] = await Promise.all([datos.accesosHoy(), datos.socios(), datos.caja(hoy().slice(0, 7))]);
   if (!vigente(mio)) return;
+  const deHoy = cajaDeHoy(caja);
+  const cuenta = { vencido: 0, por_vencer: 0, al_dia: 0 };
+  socios.forEach(s => { const e = estadoSocio(s, CFG.gym.dias_aviso_previo); if (e in cuenta) cuenta[e]++; });
+  const activos = socios.filter(s => s.activo).length;
   const desde = Date.now() - (CFG.gym.minutos_permanencia || 90) * 60000;
   const adentro = new Set(accesos.filter(a => ENTRO(a) && new Date(a.fecha_hora).getTime() >= desde).map(a => a.socio_id)).size;
   const fecha = new Date().toLocaleDateString("es-AR", { weekday: "long", day: "numeric", month: "long", timeZone: "America/Argentina/Buenos_Aires" });
@@ -1359,9 +1442,21 @@ async function vistaSimple() {
     <section class="seccion simple">
       <h1>Hola, ${esc(yo().nombre)}</h1>
       <p class="adentro">${esc(fecha.charAt(0).toUpperCase() + fecha.slice(1))} · <strong>${adentro}</strong> ${adentro === 1 ? "persona entrenando" : "personas entrenando"}</p>
+      <div class="hoy-simple">
+        <div class="hoy-plata"><span>Hoy entró</span><strong>${pesos(deHoy.ingresos)}</strong>
+          <small>${deHoy.cobros} ${deHoy.cobros === 1 ? "cobro" : "cobros"}</small></div>
+        <div class="pesas">
+          ${["vencido", "por_vencer", "al_dia"].map(e => `
+            <button class="pesa" data-estado="${e}">
+              <span class="disco ${e}">${cuenta[e]}</span>
+              <span class="rotulo">${ETIQUETA[e]}</span>
+            </button>`).join("")}
+        </div>
+      </div>
       <div class="botonera">
         <button class="boton-grande" id="s-nuevo"><span class="ico">＋</span>Nuevo socio</button>
         <button class="boton-grande" id="s-cobrar"><span class="ico">$</span>Cobrar cuota</button>
+        <button class="boton-grande" id="s-socios"><span class="ico">☺</span>Socios<small>${activos} activos</small></button>
         <button class="boton-grande" id="s-entraron"><span class="ico">☰</span>Quién entró hoy<small>${accesos.filter(ENTRO).length} entradas</small></button>
         ${hayMusica() ? `<a class="boton-grande" href="#musica"><span class="ico">♪</span>Música</a>` : ""}
         <a class="boton-grande" href="#entrada"><span class="ico">⏎</span>Modo entrada</a>
@@ -1370,6 +1465,8 @@ async function vistaSimple() {
     </section>`;
   $("#s-nuevo").onclick = () => formSocio();
   $("#s-cobrar").onclick = buscarParaCobrar;
+  $("#s-socios").onclick = () => listaSociosSimple(socios, "todos");
+  vista.querySelectorAll("[data-estado]").forEach(b => b.onclick = () => listaSociosSimple(socios, b.dataset.estado));
   $("#s-entraron").onclick = () => abrir(`
     <div class="dlg-cab"><h2>Entradas de hoy</h2><button class="btn chico cerrar" data-cerrar>Cerrar</button></div>
     ${accesos.length ? `<ul class="lista">${accesos.map(a => `<li class="fila">
@@ -1378,6 +1475,38 @@ async function vistaSimple() {
       <span class="info"><span class="nombre">${esc(a.nombre)}</span>${a.resultado !== "ok" ? `<span class="sub"> · ${RESULTADO[a.resultado]}</span>` : ""}</span></li>`).join("")}</ul>`
       : `<p class="vacio">Todavía no entró nadie hoy.</p>`}`);
   if (MODO !== "demo") $("#s-salir").onclick = async () => { await datos.logout(); location.reload(); };
+}
+
+// Lista de socios del modo simple (en una ventana): todos o los de un color del semáforo.
+// Tocando un socio se abre su ficha (desde ahí se cobra, se manda WhatsApp, etc.).
+function listaSociosSimple(socios, estado) {
+  const filtros = ["todos", "vencido", "por_vencer", "al_dia", "inactivo"];
+  abrir(`
+    <div class="dlg-cab"><h2>Socios</h2><button class="btn chico cerrar" data-cerrar type="button">Cerrar</button></div>
+    <input type="search" id="ls-q" placeholder="Nombre, DNI o N.º de socio" aria-label="Buscar socio">
+    <div class="filtros" role="group" aria-label="Filtrar">
+      ${filtros.map(f => `<button type="button" data-f="${f}" aria-pressed="${f === estado}">${f === "todos" ? "Todos" : ETIQUETA[f]}</button>`).join("")}
+    </div>
+    <p class="sub" id="ls-total"></p>
+    <ul class="lista" id="ls-res"></ul>`);
+  const pintar = () => {
+    const q = $("#ls-q").value.trim().toLowerCase();
+    const res = socios
+      .filter(s => estado === "todos" || estadoSocio(s, CFG.gym.dias_aviso_previo) === estado)
+      .filter(s => !q || `${s.nombre} ${s.apellido} ${s.dni} ${numeroSocio(s.numero_socio) || ""}`.toLowerCase().includes(q))
+      .sort((a, b) => a.apellido.localeCompare(b.apellido));
+    $("#ls-total").textContent = `${res.length} ${res.length === 1 ? "socio" : "socios"}`;
+    $("#ls-res").innerHTML = res.map(s => `<li><button class="fila" data-id="${s.id}">${disco(s)}
+      <span class="info"><span class="nombre">${esc(s.apellido)}, ${esc(s.nombre)}</span><br>
+      <span class="sub">${s.numero_socio ? `N.º ${numeroSocio(s.numero_socio)} · ` : ""}${textoVence(s)}${pasadoDeClases(s) ? ` · <span class="naranja">pasado de clases</span>` : ""}</span></span></button></li>`).join("")
+      || `<li class="fila"><span class="sub">Nadie en esta lista.</span></li>`;
+  };
+  $("#ls-q").oninput = pintar;
+  dlgCuerpo.querySelectorAll("[data-f]").forEach(b => b.onclick = () => {
+    estado = b.dataset.f; dlgCuerpo.querySelectorAll("[data-f]").forEach(x => x.setAttribute("aria-pressed", x === b)); pintar();
+  });
+  $("#ls-res").onclick = e => { const b = e.target.closest("[data-id]"); if (b) fichaSocio(socios.find(s => s.id === Number(b.dataset.id))); };
+  pintar();
 }
 
 // Buscar un socio por nombre, DNI o número y cobrarle
