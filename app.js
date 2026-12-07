@@ -262,12 +262,64 @@ async function fichaSocio(s) {
   $("#carnet").onclick = () => imprimirCarnet(s);
   $("#nueva-rutina").onclick = () => {
     if (actual && !confirm("La rutina actual queda guardada como «anterior» y el socio pasa a tener la nueva. ¿Seguir?")) return;
-    formRutina({ socio_id: s.id, nombre: "Rutina", ejercicios: [] }, s);
+    abrir(`
+      <div class="dlg-cab"><h2>Nueva rutina para ${esc(s.nombre)}</h2>
+        <button class="btn chico cerrar" data-cerrar type="button">Cancelar</button></div>
+      <div class="botonera">
+        <button class="boton-grande" id="nr-cero"><span class="ico">＋</span>Empezar de cero</button>
+        <button class="boton-grande" id="nr-copiar"><span class="ico">⧉</span>Copiar de otro socio</button>
+      </div>`);
+    $("#nr-cero").onclick = () => formRutina({ socio_id: s.id, nombre: "Rutina", ejercicios: [] }, s);
+    $("#nr-copiar").onclick = () => copiarRutina(s);
   };
   dlgCuerpo.querySelectorAll("[data-rutina]").forEach(b =>
     b.onclick = () => formRutina(structuredClone(rutinas.find(r => r.id === Number(b.dataset.rutina))), s));
   dlgCuerpo.querySelectorAll("[data-imprimir]").forEach(b =>
     b.onclick = () => imprimirRutinas(s, rutinas.filter(r => r.id === Number(b.dataset.imprimir))));
+}
+
+// Copiar la rutina de otro socio: se elige el socio, después la rutina, y se
+// abre el armado con una COPIA (se puede ajustar antes de guardar). La rutina
+// del otro socio no se toca: se guarda una nueva a nombre de este socio.
+async function copiarRutina(destino) {
+  const socios = (await datos.socios()).filter(x => x.id !== destino.id);
+  abrir(`
+    <div class="dlg-cab"><h2>¿De quién copiás la rutina?</h2><button class="btn chico cerrar" data-cerrar type="button">Cancelar</button></div>
+    <input type="search" id="cq" placeholder="Nombre, DNI o N.º de socio" aria-label="Buscar socio">
+    <ul class="lista" id="cres"></ul>`);
+  const pintar = () => {
+    const q = $("#cq").value.trim().toLowerCase();
+    const res = socios.filter(x => !q || `${x.nombre} ${x.apellido} ${x.dni} ${numeroSocio(x.numero_socio) || ""}`.toLowerCase().includes(q))
+      .sort((a, b) => a.apellido.localeCompare(b.apellido)).slice(0, 30);
+    $("#cres").innerHTML = res.map(x => `<li><button class="fila" data-id="${x.id}">${disco(x)}
+      <span class="info"><span class="nombre">${esc(x.apellido)}, ${esc(x.nombre)}</span></span></button></li>`).join("")
+      || `<li class="fila"><span class="sub">Nadie coincide.</span></li>`;
+  };
+  $("#cq").oninput = pintar;
+  $("#cres").onclick = async e => {
+    const b = e.target.closest("[data-id]"); if (!b) return;
+    const origen = socios.find(x => x.id === Number(b.dataset.id));
+    const rutinas = (await datos.rutinas(origen.id)).filter(r => r.ejercicios.length);
+    // la vigente primero, después las anteriores (más nuevas arriba)
+    rutinas.sort((a, b) => (b.activa ? 1 : 0) - (a.activa ? 1 : 0));
+    abrir(`
+      <div class="dlg-cab"><h2>Rutinas de ${esc(origen.nombre)} ${esc(origen.apellido)}</h2>
+        <button class="btn chico cerrar" data-cerrar type="button">Cancelar</button></div>
+      ${rutinas.length ? `<ul class="lista">${rutinas.map(r => `<li><button class="fila" data-r="${r.id}">
+        <span class="info"><span class="nombre">${esc(r.nombre)}${r.activa ? " · vigente" : ""}</span><br>
+        <span class="sub">${diasDe(r).length} ${diasDe(r).length === 1 ? "día" : "días"} · ${r.ejercicios.length} ejercicios${r.creado_el ? " · del " + fechaCorta(r.creado_el.slice(0, 10)) : ""}</span></span></button></li>`).join("")}</ul>`
+      : `<p class="vacio">${esc(origen.nombre)} no tiene rutinas cargadas.</p>`}
+      <button class="btn" id="cvolver" type="button">← Elegir otro socio</button>`);
+    $("#cvolver").onclick = () => copiarRutina(destino);
+    dlgCuerpo.querySelectorAll("[data-r]").forEach(x => x.onclick = () => {
+      const r = rutinas.find(y => y.id === Number(x.dataset.r));
+      const ejercicios = r.ejercicios.map(({ ejercicio, series, repeticiones, peso, ejercicio_ref, dia }) =>
+        ({ ejercicio, series, repeticiones, peso, ejercicio_ref, dia: dia || 1 }));
+      formRutina({ socio_id: destino.id, nombre: r.nombre, ejercicios }, destino);
+      aviso(`Copia de la rutina de ${origen.nombre}: ajustala y tocá «Guardar rutina»`);
+    });
+  };
+  pintar(); $("#cq").focus();
 }
 
 // Días que tiene cargados una rutina (ej: [1, 2, 3])
