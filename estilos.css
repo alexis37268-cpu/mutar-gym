@@ -620,3 +620,4 @@ body.modo-kiosco .quien-btn { display: none; }
 }
 @media (max-width: 640px) { #gym-lema { display: none; } #gym-nombre { font-size: 1.35rem; } }
 #cambiar-modo { gap: 0; }
+.acciones.baja { margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--linea); }

@@ -255,11 +255,34 @@ async function fichaSocio(s) {
         <ul class="lista">${anteriores.map(r => `<li class="fila"><span class="info"><span class="nombre">${esc(r.nombre)}</span><br>
           <span class="sub">${diasDe(r).length} ${diasDe(r).length === 1 ? "día" : "días"} · ${r.ejercicios.length} ejercicios${r.creado_el ? " · del " + fechaCorta(r.creado_el.slice(0, 10)) : ""}</span></span>
           <button class="btn chico" data-imprimir="${r.id}">Imprimir</button></li>`).join("")}</ul></details>` : ""}
-    </section>`);
+    </section>
+    <div class="acciones baja">
+      <button class="btn" id="baja">${s.activo ? "Dar de baja" : "Reactivar socio"}</button>
+      <button class="btn peligro" id="borrar-socio">Borrar socio</button>
+    </div>
+    <p class="ayuda">Dar de baja: deja de entrar y no aparece en el semáforo, pero se guarda todo (pagos, caja, N.º de socio). Borrar: solo para socios cargados por error, sin pagos ni entradas.</p>`);
   textoPin(s).then(t => { const d = $("#pin-txt"); if (d) d.textContent = t; });
   $("#cobrar").onclick = () => formPago(s);
   $("#editar").onclick = () => formSocio(s);
   $("#carnet").onclick = () => imprimirCarnet(s);
+  $("#baja").onclick = async () => {
+    const nuevo = !s.activo;
+    if (!nuevo && !confirm(`¿Dar de baja a ${s.nombre} ${s.apellido}? No se borra nada: queda en «Inactivos» y se lo puede reactivar.`)) return;
+    try { await datos.cambiarActivo(s.id, nuevo); cerrar(); aviso(nuevo ? "Socio reactivado" : "Socio dado de baja"); render(); }
+    catch (err) { aviso(err.message); }
+  };
+  $("#borrar-socio").onclick = async () => {
+    try {
+      const h = await datos.historialSocio(s.id);
+      if (h.pagos || h.entradas) {
+        const partes = [h.pagos && `${h.pagos} ${h.pagos === 1 ? "pago" : "pagos"}`, h.entradas && `${h.entradas} ${h.entradas === 1 ? "entrada" : "entradas"}`].filter(Boolean).join(" y ");
+        alert(`${s.nombre} tiene ${partes}. Si se borrara, se perdería ${h.pagos ? "esa plata de la caja" : "su historial de entradas"}.\n\nUsá «Dar de baja»: deja de figurar como activo y se guarda todo.`);
+        return;
+      }
+      if (!confirm(`¿Borrar a ${s.nombre} ${s.apellido} para siempre? También se borran sus rutinas. No se puede deshacer.`)) return;
+      await datos.borrarSocio(s.id); cerrar(); aviso("Socio borrado"); render();
+    } catch (err) { aviso(err.message); }
+  };
   $("#nueva-rutina").onclick = () => {
     if (actual && !confirm("La rutina actual queda guardada como «anterior» y el socio pasa a tener la nueva. ¿Seguir?")) return;
     abrir(`

@@ -182,6 +182,17 @@ const demo = {
         clases_usadas: plan?.clases_por_periodo && s.vence_el >= h ? clasesUsadas(db, s, h) : null };
     });
   },
+  // Dar de baja / reactivar (no borra nada)
+  async cambiarActivo(id, activo) { cambiar(db => { db.socios.find(x => x.id === id).activo = activo; }); },
+  // Cuántos pagos y entradas tiene (si tiene alguno, no se puede borrar)
+  async historialSocio(id) {
+    const db = leer();
+    return { pagos: db.pagos.filter(x => x.socio_id === id).length, entradas: db.accesos.filter(x => x.socio_id === id).length };
+  },
+  // Borrar del todo (solo socios cargados por error, sin historial); se van también sus rutinas
+  async borrarSocio(id) {
+    cambiar(db => { db.socios = db.socios.filter(x => x.id !== id); db.rutinas = db.rutinas.filter(x => x.socio_id !== id); });
+  },
   async cargarVencimiento(id, fecha) {
     cambiar(db => {
       if (!db.config_tecnica.carga_inicial) throw new Error("La carga inicial ya está cerrada: el vencimiento se actualiza cobrando la cuota");
@@ -369,6 +380,21 @@ const nube = {
     else ok(await c.from("operadores").insert(o));
   },
   async borrarOperador(id) { const c = await cliente(); ok(await c.from("operadores").delete().eq("id", id)); },
+  async cambiarActivo(id, activo) { const c = await cliente(); ok(await c.from("socios").update({ activo }).eq("id", id)); },
+  async historialSocio(id) {
+    const c = await cliente();
+    // count "exact" + head: la base devuelve solo la cantidad, sin traer las filas
+    const contar = async t => { const r = await c.from(t).select("id", { count: "exact", head: true }).eq("socio_id", id); if (r.error) throw r.error; return r.count || 0; };
+    const [pagos, entradas] = await Promise.all([contar("pagos"), contar("accesos")]);
+    return { pagos, entradas };
+  },
+  // Las rutinas se van solas (on delete cascade). Si tuviera pagos o entradas la base
+  // lo rechaza (clave foránea), así la caja nunca pierde movimientos.
+  async borrarSocio(id) {
+    const c = await cliente();
+    const r = await c.from("socios").delete().eq("id", id);
+    if (r.error) throw new Error(r.error.code === "23503" ? "Tiene pagos o entradas: dalo de baja en vez de borrarlo" : r.error.message);
+  },
   async cargarVencimiento(id, fecha) { const c = await cliente(); ok(await c.rpc("cargar_vencimiento", { p_socio: id, p_vence: fecha })); },
   async cerrarCargaInicial() { const c = await cliente(); return ok(await c.rpc("cerrar_carga_inicial")); },
   async setClavePlanilla(clave) { const c = await cliente(); ok(await c.rpc("set_clave_planilla", { p_clave: clave })); },
@@ -510,7 +536,7 @@ const VIDA = {                 // cuánto tiempo (ms) se considera "fresco" cada
 const INVALIDA = {
   guardarConfigGym: ["config"], guardarConfigTec: ["config"],
   guardarPlan: ["planes", "socios"],
-  guardarSocio: ["socios"],
+  guardarSocio: ["socios"], cambiarActivo: ["socios"], borrarSocio: ["socios", "rutinas"],
   registrarPago: ["socios", "caja"],
   agregarMovimiento: ["caja"], borrarMovimiento: ["caja"],
   guardarRutina: ["rutinas"], borrarRutina: ["rutinas"],
