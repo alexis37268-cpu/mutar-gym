@@ -609,7 +609,6 @@ function editarEjercicio(e, volver) {
 // ---------- impresión de rutinas (impresora o "Guardar como PDF") ----------
 // Una hoja A4 por rutina, con UNA COLUMNA POR DÍA y los ejercicios agrupados
 // por músculo. Con 1 a 3 días la hoja va vertical; con 4 o más, apaisada.
-const ORDEN_GRUPOS = ["Pecho", "Espalda", "Hombros", "Bíceps", "Tríceps", "Antebrazos", "Piernas", "Glúteos", "Gemelos", "Abdominales", "Otros"];
 async function imprimirRutinas(s, rutinas) {
   await catalogo().catch(() => {});
   const fecha = new Date().toLocaleDateString("es-AR", { timeZone: "America/Argentina/Buenos_Aires" });
@@ -631,7 +630,7 @@ async function imprimirRutinas(s, rutinas) {
       <div class="imp-dias">${dias.map(d => {
         const porGrupo = {};
         r.ejercicios.filter(e => (e.dia || 1) === d).forEach(e => { (porGrupo[grupoDe(e)] ||= []).push(e); });
-        const grupos = Object.entries(porGrupo).sort((a, b) => ORDEN_GRUPOS.indexOf(a[0]) - ORDEN_GRUPOS.indexOf(b[0]));
+        const grupos = Object.entries(porGrupo);   // en el orden en que se cargaron (el primero de cada músculo manda)
         return `
         <div class="imp-dia">
           <h2 class="imp-dia-tit">Día ${d}</h2>
