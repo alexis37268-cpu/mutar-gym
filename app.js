@@ -446,31 +446,44 @@ async function formSocio(s = { activo: true }) {
       aviso(`Llavero ${u.credencial} cargado. Tocá Guardar para asignarlo.`);
     } catch (err) { aviso(err.message); }
   };
-  $("#f").onsubmit = async e => {
+  $("#f").onsubmit = e => {
     e.preventDefault();
-    const tel = $("#telefono").value.trim();
-    const nuevo = {
-      ...s, nombre: $("#nombre").value.trim(), apellido: $("#apellido").value.trim(),
-      dni: $("#dni").value.trim() || null,
-      telefono: tel && !tel.startsWith("+") ? "+549" + tel.replace(/\D/g, "") : tel || null,
-      plan_id: Number($("#plan").value), nfc_uid: $("#nfc").value.trim().toUpperCase() || null,
-      apto_medico_vence: $("#apto").value || null, contacto_emergencia: $("#emerg").value.trim(),
-      notas: $("#notas").value.trim(), activo: s.id ? $("#activo").checked : true,
-      socio_desde: $("#desde").value || hoy(),
-    };
-    try {
-      let pin = $("#pin").value.trim();
-      let auto = false;
-      if (!pin && nuevo.dni && !s.pin_hash) {   // socio nuevo o sin PIN: se genera con el DNI
-        pin = await pinAutomatico(nuevo.dni, await datos.socios(), s.id);
-        auto = !!pin;
-      }
-      const id = await datos.guardarSocio(nuevo, pin);
-      // carga inicial: el vencimiento se pone a mano (sin cobro, sin caja)
-      if (CFG.tec.carga_inicial && $("#vence").value && $("#vence").value !== (s.vence_el || ""))
-        await datos.cargarVencimiento(id, $("#vence").value);
-      cerrar(); aviso((s.id ? "Cambios guardados" : "Socio guardado") + (auto ? ` · PIN ${pin}` : "")); render();
-    } catch (err) { aviso(err.message); }
+    enviando(e.target, async () => {
+      const tel = $("#telefono").value.trim();
+      const nuevo = {
+        ...s, nombre: $("#nombre").value.trim(), apellido: $("#apellido").value.trim(),
+        dni: $("#dni").value.trim() || null,
+        telefono: tel && !tel.startsWith("+") ? "+549" + tel.replace(/\D/g, "") : tel || null,
+        plan_id: Number($("#plan").value), nfc_uid: $("#nfc").value.trim().toUpperCase() || null,
+        apto_medico_vence: $("#apto").value || null, contacto_emergencia: $("#emerg").value.trim(),
+        notas: $("#notas").value.trim(), activo: s.id ? $("#activo").checked : true,
+        socio_desde: $("#desde").value || hoy(),
+      };
+      try {
+        datos.olvidar("socios");                 // lista fresca (por si cargaron desde el celular)
+        const todos = await datos.socios();
+        // socio nuevo con el mismo nombre y apellido que otro: puede ser una carga repetida
+        if (!s.id) {
+          const norm = t => (t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim();
+          const igual = todos.find(o => norm(o.nombre) === norm(nuevo.nombre) && norm(o.apellido) === norm(nuevo.apellido));
+          if (igual && !confirm(`Ya existe ${igual.apellido} ${igual.nombre}` +
+              (igual.numero_socio ? ` (N.º ${numeroSocio(igual.numero_socio)})` : "") +
+              (igual.dni ? `, DNI ${igual.dni}` : ", sin DNI") +
+              ".\n\n¿Es OTRA persona con el mismo nombre?\nAceptar = cargarlo igual · Cancelar = no cargar")) return;
+        }
+        let pin = $("#pin").value.trim();
+        let auto = false;
+        if (!pin && nuevo.dni && !s.pin_hash) {   // socio nuevo o sin PIN: se genera con el DNI
+          pin = await pinAutomatico(nuevo.dni, todos, s.id);
+          auto = !!pin;
+        }
+        const id = await datos.guardarSocio(nuevo, pin);
+        // carga inicial: el vencimiento se pone a mano (sin cobro, sin caja)
+        if (CFG.tec.carga_inicial && $("#vence").value && $("#vence").value !== (s.vence_el || ""))
+          await datos.cargarVencimiento(id, $("#vence").value);
+        cerrar(); aviso((s.id ? "Cambios guardados" : "Socio guardado") + (auto ? ` · PIN ${pin}` : "")); render();
+      } catch (err) { aviso(err.message); }
+    });
   };
 }
 
@@ -637,16 +650,18 @@ async function formRutina(r, s, diaInicial = 1) {
     if (!confirm("¿Borrar esta rutina?")) return;
     await datos.borrarRutina(r.id); aviso("Rutina borrada"); fichaSocio(s);
   };
-  $("#f").onsubmit = async e => {
+  $("#f").onsubmit = e => {
     e.preventDefault();
-    r.nombre = $("#rn").value.trim() || "Rutina";
-    // se guarda ordenada por día, respetando el orden dentro de cada día
-    r.ejercicios = ejs.filter(x => (x.ejercicio || "").trim())
-      .map((x, k) => [x, k]).sort((a, b) => a[0].dia - b[0].dia || a[1] - b[1]).map(([x]) => x)
-      .map(({ ejercicio, series, repeticiones, ejercicio_ref, dia }) =>
-        ({ ejercicio: ejercicio.trim(), series, repeticiones, ejercicio_ref: ejercicio_ref || null, dia }));
-    try { await datos.guardarRutina(r); aviso("Rutina guardada"); fichaSocio(s); }
-    catch (err) { aviso(err.message); }
+    enviando(e.target, async () => {
+      r.nombre = $("#rn").value.trim() || "Rutina";
+      // se guarda ordenada por día, respetando el orden dentro de cada día
+      r.ejercicios = ejs.filter(x => (x.ejercicio || "").trim())
+        .map((x, k) => [x, k]).sort((a, b) => a[0].dia - b[0].dia || a[1] - b[1]).map(([x]) => x)
+        .map(({ ejercicio, series, repeticiones, ejercicio_ref, dia }) =>
+          ({ ejercicio: ejercicio.trim(), series, repeticiones, ejercicio_ref: ejercicio_ref || null, dia }));
+      try { await datos.guardarRutina(r); aviso("Rutina guardada"); fichaSocio(s); }
+      catch (err) { aviso(err.message); }
+    });
   };
 }
 
@@ -725,13 +740,15 @@ function editarEjercicio(e, volver) {
     await datos.guardarEjercicioPersonalizado(ref, null, $("#eo").checked);
     await catalogo(true); aviso("Nombre original restaurado"); volver();
   };
-  $("#fe").onsubmit = async ev => {
+  $("#fe").onsubmit = ev => {
     ev.preventDefault();
-    const nombre = $("#en").value.trim();
-    try {
-      await datos.guardarEjercicioPersonalizado(ref, nombre === e.original ? null : nombre, $("#eo").checked);
-      await catalogo(true); aviso($("#eo").checked ? "Ejercicio ocultado" : "Nombre guardado"); volver();
-    } catch (err) { aviso(err.message); }
+    enviando(ev.target, async () => {
+      const nombre = $("#en").value.trim();
+      try {
+        await datos.guardarEjercicioPersonalizado(ref, nombre === e.original ? null : nombre, $("#eo").checked);
+        await catalogo(true); aviso($("#eo").checked ? "Ejercicio ocultado" : "Nombre guardado"); volver();
+      } catch (err) { aviso(err.message); }
+    });
   };
 }
 
@@ -1272,22 +1289,26 @@ async function vistaAjustes() {
       </div>
     </section>`;
 
-  $("#fg").onsubmit = async e => {
+  $("#fg").onsubmit = e => {
     e.preventDefault();
-    try {
-      await datos.guardarConfigGym({ nombre: $("#gn").value.trim(), color_principal: $("#gc").value,
-        msg_vencimiento: $("#gm1").value, msg_vencido: $("#gm2").value, dias_aviso_previo: Number($("#gd").value),
-        minutos_permanencia: Number($("#gp").value) });
-      CFG = await datos.config(); aplicarMarca(); aviso("Datos del gimnasio guardados");
-    } catch (err) { aviso(err.message); }
+    enviando(e.target, async () => {
+      try {
+        await datos.guardarConfigGym({ nombre: $("#gn").value.trim(), color_principal: $("#gc").value,
+          msg_vencimiento: $("#gm1").value, msg_vencido: $("#gm2").value, dias_aviso_previo: Number($("#gd").value),
+          minutos_permanencia: Number($("#gp").value) });
+        CFG = await datos.config(); aplicarMarca(); aviso("Datos del gimnasio guardados");
+      } catch (err) { aviso(err.message); }
+    });
   };
-  $("#ft").onsubmit = async e => {
+  $("#ft").onsubmit = e => {
     e.preventDefault();
-    try {
-      await datos.guardarConfigTec({ rele_habilitado: $("#tr").checked, facturacion_arca: $("#tf").checked,
-        dias_gracia: Number($("#tg").value), rele_tiempo_ms: Number($("#tm").value) });
-      CFG = await datos.config(); aviso("Instalación guardada");
-    } catch (err) { aviso(err.message); }
+    enviando(e.target, async () => {
+      try {
+        await datos.guardarConfigTec({ rele_habilitado: $("#tr").checked, facturacion_arca: $("#tf").checked,
+          dias_gracia: Number($("#tg").value), rele_tiempo_ms: Number($("#tm").value) });
+        CFG = await datos.config(); aviso("Instalación guardada");
+      } catch (err) { aviso(err.message); }
+    });
   };
   $("#nuevo-plan").onclick = () => formPlan();
   aplicarApariencia(document.documentElement.dataset.tema);   // marca el botón de la apariencia actual
@@ -1351,13 +1372,15 @@ function formPerfil(o, cuentas) {
       <div class="acciones"><button class="btn primario">Guardar</button>
         ${o.id ? `<button class="btn peligro" type="button" id="pf-borrar">Borrar perfil</button>` : ""}</div>
     </form>`);
-  $("#fpf").onsubmit = async e => {
+  $("#fpf").onsubmit = e => {
     e.preventDefault();
-    try {
-      await datos.guardarOperador({ id: o.id, nombre: $("#pf-nombre").value.trim(), cuenta_id: $("#pf-cuenta").value,
-        modo: $("#pf-modo").value, orden: Number($("#pf-orden").value) || 0 });
-      cerrar(); aviso("Perfil guardado"); perfilesPC();
-    } catch (err) { aviso(err.message); }
+    enviando(e.target, async () => {
+      try {
+        await datos.guardarOperador({ id: o.id, nombre: $("#pf-nombre").value.trim(), cuenta_id: $("#pf-cuenta").value,
+          modo: $("#pf-modo").value, orden: Number($("#pf-orden").value) || 0 });
+        cerrar(); aviso("Perfil guardado"); perfilesPC();
+      } catch (err) { aviso(err.message); }
+    });
   };
   if (o.id) $("#pf-borrar").onclick = async () => {
     if (!confirm(`¿Borrar el perfil de ${o.nombre}? Lo que ya cargó queda firmado con su nombre.`)) return;
@@ -1401,10 +1424,12 @@ async function ajustesTecnico(t) {
       CFG = await datos.config();
     } catch (err) { aviso(err.message); }
   };
-  $("#fpl").onsubmit = async e => {
+  $("#fpl").onsubmit = e => {
     e.preventDefault();
-    try { await datos.guardarConfigGym({ link_planilla: $("#lpl").value.trim() || null }); CFG = await datos.config(); aviso("Link guardado"); }
-    catch (err) { aviso(err.message); }
+    enviando(e.target, async () => {
+      try { await datos.guardarConfigGym({ link_planilla: $("#lpl").value.trim() || null }); CFG = await datos.config(); aviso("Link guardado"); }
+      catch (err) { aviso(err.message); }
+    });
   };
 }
 
@@ -1425,18 +1450,20 @@ function formPlan(p = { activo: true, duracion_dias: 30 }) {
       ${p.id ? `<label><input type="checkbox" id="pa" ${p.activo ? "checked" : ""} style="width:auto;min-height:0"> Se ofrece a socios nuevos</label>` : ""}
       <button class="btn primario">Guardar plan</button>
     </form>`);
-  $("#f").onsubmit = async e => {
+  $("#f").onsubmit = e => {
     e.preventDefault();
-    try {
-      const precio = Number($("#pp").value), link = $("#pl").value.trim() || null;
-      await datos.guardarPlan({ id: p.id, nombre: $("#pn").value.trim(), precio, duracion_dias: Number($("#pd").value),
-        clases_por_periodo: $("#ps").value ? Number($("#ps").value) : null, activo: p.id ? $("#pa").checked : true, link_pago: link });
-      cerrar(); vistaAjustes();
-      // si cambió el precio y el link sigue siendo el mismo, el link cobra el monto viejo
-      if (p.id && p.precio != null && Number(p.precio) !== precio && link && link === (p.link_pago || null))
-        alert("Cambiaste el precio del plan. Acordate de crear un link de pago nuevo en Mercado Pago con el monto nuevo y pegarlo en el plan: el link actual cobra el precio anterior.");
-      else aviso("Plan guardado");
-    } catch (err) { aviso(err.message); }
+    enviando(e.target, async () => {
+      try {
+        const precio = Number($("#pp").value), link = $("#pl").value.trim() || null;
+        await datos.guardarPlan({ id: p.id, nombre: $("#pn").value.trim(), precio, duracion_dias: Number($("#pd").value),
+          clases_por_periodo: $("#ps").value ? Number($("#ps").value) : null, activo: p.id ? $("#pa").checked : true, link_pago: link });
+        cerrar(); vistaAjustes();
+        // si cambió el precio y el link sigue siendo el mismo, el link cobra el monto viejo
+        if (p.id && p.precio != null && Number(p.precio) !== precio && link && link === (p.link_pago || null))
+          alert("Cambiaste el precio del plan. Acordate de crear un link de pago nuevo en Mercado Pago con el monto nuevo y pegarlo en el plan: el link actual cobra el precio anterior.");
+        else aviso("Plan guardado");
+      } catch (err) { aviso(err.message); }
+    });
   };
 }
 
@@ -1588,10 +1615,12 @@ function vistaLogin() {
         <button class="btn primario">Entrar</button>
       </form>
     </section>`;
-  $("#fl").onsubmit = async e => {
+  $("#fl").onsubmit = e => {
     e.preventDefault();
-    try { await datos.login($("#le").value, $("#lp").value); location.reload(); }
-    catch { aviso("Mail o contraseña incorrectos"); }
+    enviando(e.target, async () => {
+      try { await datos.login($("#le").value, $("#lp").value); location.reload(); }
+      catch { aviso("Mail o contraseña incorrectos"); }
+    });
   };
 }
 
