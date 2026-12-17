@@ -143,6 +143,12 @@ main:focus { outline: none; }
 .fila .sub { font-size: .9rem; color: var(--goma); }
 .fila .monto { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .monto.gasto, .monto.retiro { color: var(--rojo); }
+/* caja: movimiento anulado (se ve, pero no suma) */
+.fila.anulado { opacity: .6; }
+.fila.anulado .monto, .fila.anulado .nombre { text-decoration: line-through; }
+.fila.anulado .motivo { color: var(--rojo); }
+.etiqueta-anulado { display: inline-block; text-decoration: none; font-size: .72rem; font-weight: 700; letter-spacing: .04em;
+  padding: .05rem .4rem; border-radius: 4px; background: var(--rojo); color: #fff; vertical-align: middle; }
 .vacio { padding: 1.25rem; color: var(--goma); background: var(--sup); border: 1px dashed var(--linea); border-radius: 10px; }
 
 .hora { font-variant-numeric: tabular-nums; color: var(--goma); width: 3.2rem; flex: none; }

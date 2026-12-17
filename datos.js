@@ -117,12 +117,16 @@ export async function prepararDemo() {
   db.pins_listos = true; escribir(db);
 }
 function escribir(db) { try { localStorage.setItem(CLAVE, JSON.stringify(db)); } catch {} }
+// Cobro repetido (mismo socio, menos de 2 minutos): la app pregunta y, si
+// confirman, vuelve a mandar el cobro con repetido_ok = true.
+const errorRepetido = () => Object.assign(new Error("A este socio ya se le cobró hace menos de 2 minutos"), { codigo: "COBRO_REPETIDO" });
+
 function cambiar(fn) { const db = leer(); const r = fn(db); escribir(db); return r; }
 
 // Desde qué día corre el período pago de hoy (misma regla que _inicio_periodo)
 function inicioPeriodo(db, s) {
   const h = hoy();
-  const p = db.pagos.filter(x => x.socio_id === s.id && x.periodo_desde <= h && x.periodo_hasta >= h).sort((a, b) => b.id - a.id)[0];
+  const p = db.pagos.filter(x => x.socio_id === s.id && !x.anulado_el && x.periodo_desde <= h && x.periodo_hasta >= h).sort((a, b) => b.id - a.id)[0];
   if (p) return p.periodo_desde;
   const plan = db.planes.find(x => x.id === s.plan_id);
   return s.vence_el ? sumarDias(s.vence_el, -((plan?.duracion_dias || 30) - 1)) : h;
@@ -193,6 +197,20 @@ const demo = {
   async borrarSocio(id) {
     cambiar(db => { db.socios = db.socios.filter(x => x.id !== id); db.rutinas = db.rutinas.filter(x => x.socio_id !== id); });
   },
+  // Solo técnico: socio + cobros + caja + entradas + rutinas (para socios de prueba)
+  async eliminarSocioDefinitivo(id, confirmacion) {
+    cambiar(db => {
+      const s = db.socios.find(x => x.id === id);
+      if (!s) throw new Error("No existe ese socio");
+      if ((confirmacion || "").trim().toLowerCase() !== `${s.nombre} ${s.apellido}`.trim().toLowerCase()) throw new Error("El nombre no coincide: no se eliminó nada");
+      const pagos = new Set(db.pagos.filter(x => x.socio_id === id).map(x => x.id));
+      db.caja = db.caja.filter(x => !pagos.has(x.pago_id));
+      db.pagos = db.pagos.filter(x => x.socio_id !== id);
+      db.accesos = db.accesos.filter(x => x.socio_id !== id);
+      db.rutinas = db.rutinas.filter(x => x.socio_id !== id);
+      db.socios = db.socios.filter(x => x.id !== id);
+    });
+  },
   async cargarVencimiento(id, fecha) {
     cambiar(db => {
       if (!db.config_tecnica.carga_inicial) throw new Error("La carga inicial ya está cerrada: el vencimiento se actualiza cobrando la cuota");
@@ -253,11 +271,14 @@ const demo = {
       const max = db.config_tecnica.dias_carga_atrasada ?? 7;
       if (fecha > hoy()) throw new Error("La fecha del cobro no puede ser futura");
       if (fecha < sumarDias(hoy(), -max)) throw new Error(`Solo se pueden cargar cobros de hasta ${max} días atrás`);
+      const hace2min = new Date(Date.now() - 120e3).toISOString();
+      if (!p.repetido_ok && db.pagos.some(x => x.socio_id === s.id && !x.anulado_el && (x.creado_el || "") > hace2min)) throw errorRepetido();
       const desde = s.vence_el && s.vence_el >= fecha ? sumarDias(s.vence_el, 1) : fecha;
       const hasta = sumarDias(desde, plan.duracion_dias - 1);
+      const vence_anterior = s.vence_el || null;
       s.vence_el = hasta; s.plan_id = plan.id;
       const id = ++db.seq;
-      db.pagos.push({ ...p, id, fecha, periodo_desde: desde, periodo_hasta: hasta });
+      db.pagos.push({ ...p, id, fecha, periodo_desde: desde, periodo_hasta: hasta, vence_anterior, creado_el: new Date().toISOString() });
       db.caja.push({ id: ++db.seq, fecha, creado_el: new Date().toISOString(), tipo: "ingreso", categoria: "Cuota", monto: p.monto, medio: p.medio,
         comprobante: p.comprobante, descripcion: `Cuota ${s.apellido}, ${s.nombre}`, pago_id: id, hecho_por: p.hecho_por || null });
     });
@@ -265,11 +286,29 @@ const demo = {
 
   async caja(mes) { return leer().caja.filter(m => m.fecha.startsWith(mes)).sort((a, b) => b.fecha.localeCompare(a.fecha) || b.id - a.id); },
   async agregarMovimiento(m) { cambiar(db => { db.caja.push({ ...m, id: ++db.seq, creado_el: new Date().toISOString() }); }); },
-  async borrarMovimiento(id) {
+  // Misma lógica que anular_movimiento() de la base (script 11): no se borra, se marca
+  async anularMovimiento(id, motivo, quien) {
     cambiar(db => {
+      if (!motivo?.trim()) throw new Error("Poné el motivo de la anulación");
       const m = db.caja.find(x => x.id === id);
-      if (m?.pago_id) throw new Error("Este ingreso viene de una cuota: no se borra desde la caja");
-      db.caja = db.caja.filter(x => x.id !== id);
+      if (!m) throw new Error("No existe ese movimiento");
+      if (m.anulado_el) throw new Error("Ese movimiento ya estaba anulado");
+      const marca = { anulado_el: new Date().toISOString(), anulado_por: quien || null, motivo_anulacion: motivo.trim() };
+      if (!m.pago_id) { Object.assign(m, marca); return; }
+      const p = db.pagos.find(x => x.id === m.pago_id);
+      const s = db.socios.find(x => x.id === p.socio_id);
+      const dias = diasEntre(p.periodo_desde, p.periodo_hasta) + 1;
+      Object.assign(p, marca);
+      db.caja.filter(x => x.pago_id === p.id && !x.anulado_el).forEach(x => Object.assign(x, marca));
+      const despues = db.pagos.filter(x => x.socio_id === s.id && !x.anulado_el && x.periodo_desde > p.periodo_desde);
+      if (despues.length) {
+        despues.forEach(x => {
+          x.periodo_desde = sumarDias(x.periodo_desde, -dias); x.periodo_hasta = sumarDias(x.periodo_hasta, -dias);
+          if (x.vence_anterior) x.vence_anterior = sumarDias(x.vence_anterior, -dias);
+        });
+        s.vence_el = sumarDias(s.vence_el, -dias);
+      } else if (s.vence_el === p.periodo_hasta) s.vence_el = p.vence_anterior ?? sumarDias(p.periodo_desde, -1);
+      else s.vence_el = sumarDias(s.vence_el, -dias);
     });
   },
 
@@ -327,6 +366,7 @@ function ok({ data, error }) {
     if (m.includes("socios_dni_key")) throw new Error("Ya hay un socio con ese DNI");
     if (m.includes("socios_nfc_uid_key")) throw new Error("Esa tarjeta ya está asignada a otro socio");
     if (m.includes("socios_pin_hash_key")) throw new Error("Ese PIN ya lo usa otro socio");
+    if (m.includes("COBRO_REPETIDO")) throw errorRepetido();
     throw new Error(m);
   }
   return data;
@@ -380,6 +420,10 @@ const nube = {
     else ok(await c.from("operadores").insert(o));
   },
   async borrarOperador(id) { const c = await cliente(); ok(await c.from("operadores").delete().eq("id", id)); },
+  async eliminarSocioDefinitivo(id, confirmacion) {
+    const c = await cliente();
+    ok(await c.rpc("eliminar_socio_definitivo", { p_socio: id, p_confirmacion: confirmacion }));
+  },
   async cambiarActivo(id, activo) { const c = await cliente(); ok(await c.from("socios").update({ activo }).eq("id", id)); },
   async historialSocio(id) {
     const c = await cliente();
@@ -455,11 +499,11 @@ const nube = {
       .order("fecha", { ascending: false }).order("id", { ascending: false }));
   },
   async agregarMovimiento(m) { const c = await cliente(); ok(await c.from("caja").insert(m)); },
-  async borrarMovimiento(id) {
+  // No se borra: se anula con motivo (script 11). Si es una cuota, la base
+  // anula también el cobro y le devuelve los días al socio.
+  async anularMovimiento(id, motivo, quien) {
     const c = await cliente();
-    const m = ok(await c.from("caja").select("pago_id").eq("id", id).single());
-    if (m.pago_id) throw new Error("Este ingreso viene de una cuota: no se borra desde la caja");
-    ok(await c.from("caja").delete().eq("id", id));
+    ok(await c.rpc("anular_movimiento", { p_id: id, p_motivo: motivo, p_quien: quien || null }));
   },
 
   async accesosHoy() {
@@ -536,9 +580,9 @@ const VIDA = {                 // cuánto tiempo (ms) se considera "fresco" cada
 const INVALIDA = {
   guardarConfigGym: ["config"], guardarConfigTec: ["config"],
   guardarPlan: ["planes", "socios"],
-  guardarSocio: ["socios"], cambiarActivo: ["socios"], borrarSocio: ["socios", "rutinas"],
+  guardarSocio: ["socios"], cambiarActivo: ["socios"], borrarSocio: ["socios", "rutinas"], eliminarSocioDefinitivo: ["socios", "rutinas", "caja", "accesosHoy"],
   registrarPago: ["socios", "caja"],
-  agregarMovimiento: ["caja"], borrarMovimiento: ["caja"],
+  agregarMovimiento: ["caja"], anularMovimiento: ["caja", "socios"],
   guardarRutina: ["rutinas"], borrarRutina: ["rutinas"],
   cargarVencimiento: ["socios"], cerrarCargaInicial: ["socios", "config"],
   guardarEjercicioPersonalizado: ["ejerciciosPersonalizados"],

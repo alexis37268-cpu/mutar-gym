@@ -35,6 +35,7 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": 
 const pesos = n => "$" + Number(n || 0).toLocaleString("es-AR", { maximumFractionDigits: 0 });
 const fechaCorta = iso => iso ? iso.slice(8, 10) + "/" + iso.slice(5, 7) : "—";
 const minFechaCarga = () => sumarDias(hoy(), -(CFG.tec.dias_carga_atrasada ?? 7));   // carga atrasada: hasta N días
+const fechaAR = ts => new Date(ts).toLocaleDateString("en-CA", { timeZone: "America/Argentina/Buenos_Aires" });   // timestamp → AAAA-MM-DD
 const fechaLarga = iso => iso ? iso.slice(8, 10) + "/" + iso.slice(5, 7) + "/" + iso.slice(0, 4) : "—";
 // Al día pero ya usó más clases de las que paga (se muestra en naranja)
 const pasadoDeClases = s => s.clases_por_periodo != null && s.clases_usadas != null && s.clases_usadas > s.clases_por_periodo
@@ -47,6 +48,18 @@ const ENTRO = a => a.resultado === "ok" || a.resultado === "pasado_clases";   //
 function aviso(texto) {
   const a = $("#aviso"); a.textContent = texto; a.classList.add("visible");
   clearTimeout(aviso.t); aviso.t = setTimeout(() => a.classList.remove("visible"), 2600);
+}
+// Guardar sin doble envío: mientras espera a la base, el botón queda
+// bloqueado y dice "Guardando…". Si la PC se traba y tocan varias veces,
+// los toques de más no mandan nada.
+async function enviando(form, fn) {
+  if (form.dataset.enviando) return;
+  const b = form.querySelector("button:not([type=button])");
+  const txt = b?.textContent;
+  form.dataset.enviando = "1";
+  if (b) { b.disabled = true; b.textContent = "Guardando…"; }
+  try { await fn(); }
+  finally { delete form.dataset.enviando; if (b?.isConnected) { b.disabled = false; b.textContent = txt; } }
 }
 function abrir(html) { dlgCuerpo.innerHTML = html; dlg.showModal(); if (typeof ubicarMusica === "function") ubicarMusica(); }
 function cerrar() { dlg.close(); }
@@ -117,7 +130,7 @@ async function vistaHoy() {
   if (!vigente(mio)) return;
   const cuenta = { vencido: 0, por_vencer: 0, al_dia: 0 };
   socios.forEach(s => { const e = estadoSocio(s, CFG.gym.dias_aviso_previo); if (e in cuenta) cuenta[e]++; });
-  const delDia = caja.filter(m => m.fecha === hoy());
+  const delDia = vivos(caja).filter(m => m.fecha === hoy());
   const entra = delDia.filter(m => m.tipo === "ingreso" || m.tipo === "aporte").reduce((a, m) => a + Number(m.monto), 0);
   const sale = delDia.filter(m => m.tipo === "gasto" || m.tipo === "retiro").reduce((a, m) => a + Number(m.monto), 0);
   const entraron = accesos.filter(ENTRO).length;
@@ -259,6 +272,7 @@ async function fichaSocio(s) {
     <div class="acciones baja">
       <button class="btn" id="baja">${s.activo ? "Dar de baja" : "Reactivar socio"}</button>
       <button class="btn peligro" id="borrar-socio">Borrar socio</button>
+      ${SESION?.rol === "tecnico" ? `<button class="btn peligro" id="eliminar-def">Eliminar definitivamente (técnico)</button>` : ""}
     </div>
     <p class="ayuda">Dar de baja: deja de entrar y no aparece en el semáforo, pero se guarda todo (pagos, caja, N.º de socio). Borrar: solo para socios cargados por error, sin pagos ni entradas.</p>`);
   textoPin(s).then(t => { const d = $("#pin-txt"); if (d) d.textContent = t; });
@@ -283,6 +297,7 @@ async function fichaSocio(s) {
       await datos.borrarSocio(s.id); cerrar(); aviso("Socio borrado"); render();
     } catch (err) { aviso(err.message); }
   };
+  if ($("#eliminar-def")) $("#eliminar-def").onclick = () => formEliminarSocio(s);
   $("#nueva-rutina").onclick = () => {
     if (actual && !confirm("La rutina actual queda guardada como «anterior» y el socio pasa a tener la nueva. ¿Seguir?")) return;
     abrir(`
@@ -304,6 +319,34 @@ async function fichaSocio(s) {
 // Copiar la rutina de otro socio: se elige el socio, después la rutina, y se
 // abre el armado con una COPIA (se puede ajustar antes de guardar). La rutina
 // del otro socio no se toca: se guarda una nueva a nombre de este socio.
+// Solo técnico: borra el socio con TODO lo suyo (cobros, caja, entradas, rutinas).
+// Para socios de prueba. Se confirma escribiendo el nombre completo.
+async function formEliminarSocio(s) {
+  const nombre = `${s.nombre} ${s.apellido}`.trim();
+  const h = await datos.historialSocio(s.id).catch(() => ({ pagos: "?", entradas: "?" }));
+  abrir(`
+    <div class="dlg-cab"><h2>Eliminar definitivamente</h2>
+      <button class="btn chico cerrar" data-cerrar type="button">Cancelar</button></div>
+    <form id="f">
+      <p class="nota naranja">Se borra <strong>${esc(nombre)}</strong> con todo lo suyo: ${h.pagos} ${h.pagos === 1 ? "cobro" : "cobros"} (y su plata en la caja), ${h.entradas} ${h.entradas === 1 ? "entrada" : "entradas"} y sus rutinas. No queda rastro y no se puede deshacer.</p>
+      <p class="ayuda">Usalo solo para socios de prueba o cargados mal. Si es un socio real que dejó de venir, usá «Dar de baja».</p>
+      <div class="campo"><label for="conf">Para confirmar, escribí: <strong>${esc(nombre)}</strong></label>
+        <input id="conf" autocomplete="off" required></div>
+      <button class="btn peligro" disabled>Eliminar para siempre</button>
+    </form>`);
+  const b = $("#f button.peligro");
+  $("#conf").oninput = e => { b.disabled = e.target.value.trim().toLowerCase() !== nombre.toLowerCase(); };
+  $("#conf").focus();
+  $("#f").onsubmit = e => {
+    e.preventDefault();
+    if (b.disabled) return;
+    enviando(e.target, async () => {
+      try { await datos.eliminarSocioDefinitivo(s.id, $("#conf").value.trim()); cerrar(); aviso("Socio eliminado"); render(); }
+      catch (err) { aviso(err.message); }
+    });
+  };
+}
+
 async function copiarRutina(destino) {
   const socios = (await datos.socios()).filter(x => x.id !== destino.id);
   abrir(`
@@ -466,14 +509,25 @@ async function formPago(s) {
   $("#plan").onchange = e => { $("#monto").value = e.target.selectedOptions[0].dataset.precio; calc(); };
   $("#fpago").onchange = calc;
   calc();
-  $("#f").onsubmit = async e => {
+  $("#f").onsubmit = e => {
     e.preventDefault();
-    try {
-      await datos.registrarPago({ socio_id: s.id, plan_id: Number($("#plan").value), monto: Number($("#monto").value),
+    enviando(e.target, async () => {
+      const pago = { socio_id: s.id, plan_id: Number($("#plan").value), monto: Number($("#monto").value),
         medio: $("#medio").value, comprobante: $("#comp").value, nro_comprobante: $("#nro").value.trim() || null,
-        fecha: $("#fpago").value || hoy(), ...firma() });
-      cerrar(); aviso("Pago registrado"); render();
-    } catch (err) { aviso(err.message); }
+        fecha: $("#fpago").value || hoy(), ...firma() };
+      try {
+        try { await datos.registrarPago(pago); }
+        catch (err) {
+          // la base frena un segundo cobro al mismo socio en menos de 2 minutos
+          if (err.codigo !== "COBRO_REPETIDO") throw err;
+          if (!confirm(`A ${s.nombre} ya se le cobró hace un momento.\n\nSi la pantalla se trabó, el cobro anterior YA QUEDÓ GUARDADO: tocá «Cancelar».\n¿Cobrarle otra cuota más?`)) {
+            cerrar(); aviso("No se cobró de nuevo"); render(); return;
+          }
+          await datos.registrarPago({ ...pago, repetido_ok: true });
+        }
+        cerrar(); aviso("Pago registrado"); render();
+      } catch (err) { aviso(err.message); }
+    });
   };
 }
 
@@ -794,6 +848,11 @@ const PORCIONES = [
   { k: "gastos",  nombre: "Gastos",          color: "#D7263D", es: m => m.tipo === "gasto" },
   { k: "socios",  nombre: "Aportes y retiros", color: "#8A6FB0", es: m => m.tipo === "aporte" || m.tipo === "retiro" },
 ];
+// Ajustes de caja: cuando se cuenta la plata y no da lo que dice el sistema
+const AJUSTE = { sobra: "Sobrante de caja", falta: "Faltante de caja" };
+const esAjuste = cat => cat === AJUSTE.sobra || cat === AJUSTE.falta;
+// Lo anulado se sigue mostrando (tachado) pero no suma en ningún lado
+const vivos = movs => movs.filter(m => !m.anulado_el);
 let filtroCaja = null;   // porción tocada en la torta (filtra la lista)
 let diaCaja = null;      // día tocado en las barras o en la tabla por día (filtra la lista)
 
@@ -802,12 +861,12 @@ let diaCaja = null;      // día tocado en las barras o en la tabla por día (fi
 // Devuelve [{ fecha, cuotas, otros, ingresos, gastos, neto, cobros, quienes }] del más nuevo al más viejo.
 function porDia(movs) {
   const dias = {};
-  movs.forEach(m => {
+  vivos(movs).forEach(m => {
     if (m.tipo !== "ingreso" && m.tipo !== "gasto") return;
     const d = dias[m.fecha] || (dias[m.fecha] = { fecha: m.fecha, cuotas: 0, otros: 0, gastos: 0, cobros: 0, quienes: new Set() });
     const v = Number(m.monto);
     if (m.tipo === "gasto") d.gastos += v;
-    else { m.categoria === "Cuota" ? d.cuotas += v : d.otros += v; d.cobros++; }
+    else { m.categoria === "Cuota" ? d.cuotas += v : d.otros += v; if (!esAjuste(m.categoria)) d.cobros++; }
     if (m.hecho_por) d.quienes.add(m.hecho_por);
   });
   return Object.values(dias)
@@ -882,8 +941,9 @@ async function vistaCaja() {
   const mio = TURNO;
   const [anio, mes] = mesCaja.split("-").map(Number);
   const mesAnt = new Date(Date.UTC(anio, mes - 2, 1)).toISOString().slice(0, 7);
-  const [movs, movsAnt] = await Promise.all([datos.caja(mesCaja), datos.caja(mesAnt).catch(() => [])]);
+  const [todos, todosAnt] = await Promise.all([datos.caja(mesCaja), datos.caja(mesAnt).catch(() => [])]);
   if (!vigente(mio)) return;
+  const movs = vivos(todos), movsAnt = vivos(todosAnt);   // para las cuentas: sin lo anulado
   const suma = (lista, f) => lista.filter(f).reduce((a, m) => a + Number(m.monto), 0);
   const ingresos = suma(movs, m => m.tipo === "ingreso"), gastos = suma(movs, m => m.tipo === "gasto");
   const ingAnt = suma(movsAnt, m => m.tipo === "ingreso"), gasAnt = suma(movsAnt, m => m.tipo === "gasto");
@@ -892,10 +952,11 @@ async function vistaCaja() {
   const total = partes.reduce((a, p) => a + p.monto, 0);
   const signo = { ingreso: "+", aporte: "+", gasto: "−", retiro: "−" };
   const resultado = ingresos - gastos;
-  const lista = movs.filter(m => (!filtroCaja || PORCIONES.find(p => p.k === filtroCaja).es(m)) && (!diaCaja || m.fecha === diaCaja));
+  const lista = todos.filter(m => (!filtroCaja || PORCIONES.find(p => p.k === filtroCaja).es(m)) && (!diaCaja || m.fecha === diaCaja));
   const dias = porDia(movs);
   const esEsteMes = mesCaja === hoy().slice(0, 7);
   const deHoy = cajaDeHoy(movs);
+  const anulados = todos.length - movs.length;
 
   vista.innerHTML = `
     <section class="seccion">
@@ -946,13 +1007,15 @@ async function vistaCaja() {
       ${lista.length ? `<ul class="lista">${lista.map(m => {
         const cargado = m.creado_el ? new Date(m.creado_el).toLocaleDateString("en-CA", { timeZone: "America/Argentina/Buenos_Aires" }) : m.fecha;
         return `
-        <li class="fila">
+        <li class="fila${m.anulado_el ? " anulado" : ""}">
           <span class="hora">${fechaCorta(m.fecha)}</span>
-          <span class="info"><span class="nombre">${esc(m.categoria)}</span><br>
-            <span class="sub">${esc(m.descripcion || "")}${m.comprobante === "factura_arca" ? " · Factura" : ""}${cargado !== m.fecha ? ` · cargado el ${fechaCorta(cargado)}` : ""}${m.hecho_por ? ` · ${esc(m.hecho_por)}` : ""}</span></span>
+          <span class="info"><span class="nombre">${esc(m.categoria)}${m.anulado_el ? ` <span class="etiqueta-anulado">ANULADO</span>` : ""}</span><br>
+            <span class="sub">${esc(m.descripcion || "")}${m.comprobante === "factura_arca" ? " · Factura" : ""}${cargado !== m.fecha ? ` · cargado el ${fechaCorta(cargado)}` : ""}${m.hecho_por ? ` · ${esc(m.hecho_por)}` : ""}</span>
+            ${m.anulado_el ? `<br><span class="sub motivo">Anulado${m.anulado_por ? ` por ${esc(m.anulado_por)}` : ""} el ${fechaCorta(fechaAR(m.anulado_el))}: ${esc(m.motivo_anulacion || "")}</span>` : ""}</span>
           <span class="monto ${m.tipo}">${signo[m.tipo]}${pesos(m.monto)}</span>
-          ${m.pago_id ? "" : `<button class="btn chico" data-borrar="${m.id}" aria-label="Borrar movimiento">×</button>`}
-        </li>`; }).join("")}</ul>`
+          ${m.anulado_el ? "" : `<button class="btn chico" data-anular="${m.id}" aria-label="Anular movimiento">Anular</button>`}
+        </li>`; }).join("")}</ul>
+      ${anulados ? `<p class="ayuda">${anulados} ${anulados === 1 ? "movimiento anulado" : "movimientos anulados"} este mes: se ven tachados y no suman.</p>` : ""}`
       : `<p class="vacio">No hay movimientos ${filtroCaja ? "de este tipo " : ""}este mes. Las cuotas cobradas se anotan solas; los gastos y otras ventas se cargan con «Anotar movimiento».</p>`}
     </section>`;
 
@@ -960,7 +1023,7 @@ async function vistaCaja() {
   $("#ant").onclick = () => mover(-1);
   $("#sig").onclick = () => mover(1);
   $("#anotar").onclick = formMovimiento;
-  $("#excel").onclick = () => descargarExcel(movs, `${MESES[mes - 1]} ${anio}`).catch(err => aviso(err.message));
+  $("#excel").onclick = () => descargarExcel(todos, `${MESES[mes - 1]} ${anio}`).catch(err => aviso(err.message));
   // tocar una porción (o su fila en la leyenda) filtra la lista; tocarla otra vez la saca
   const elegir = k => { filtroCaja = filtroCaja === k ? null : k; vistaCaja(); };
   vista.querySelectorAll("[data-porcion]").forEach(el => {
@@ -974,25 +1037,23 @@ async function vistaCaja() {
     el.addEventListener("click", () => elegirDia(el.dataset.dia));
     el.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); elegirDia(el.dataset.dia); } });
   });
-  vista.querySelectorAll("[data-borrar]").forEach(b => b.onclick = async () => {
-    if (!confirm("¿Borrar este movimiento?")) return;
-    try { await datos.borrarMovimiento(Number(b.dataset.borrar)); aviso("Movimiento borrado"); vistaCaja(); }
-    catch (err) { aviso(err.message); }
-  });
+  vista.querySelectorAll("[data-anular]").forEach(b => b.onclick = () => formAnular(todos.find(m => m.id === Number(b.dataset.anular))));
 }
 
 // Excel del mes: hojas "Resumen", "Movimientos" y "Por día" (librería SheetJS)
-async function descargarExcel(movs, titulo) {
+async function descargarExcel(todos, titulo) {
   aviso("Armando el Excel…");
+  const movs = vivos(todos);   // los totales, sin lo anulado
   const XLSX = await import("https://cdn.jsdelivr.net/npm/xlsx@0.18.5/+esm");
   const TIPO = { ingreso: "Ingreso", gasto: "Gasto", aporte: "Aporte", retiro: "Retiro" };
-  const filas = [...movs].sort((a, b) => a.fecha.localeCompare(b.fecha) || a.id - b.id).map(m => ({
+  const filas = [...todos].sort((a, b) => a.fecha.localeCompare(b.fecha) || a.id - b.id).map(m => ({
     "Fecha": m.fecha.split("-").reverse().join("/"),
     "Tipo": TIPO[m.tipo], "Categoría": m.categoria, "Detalle": m.descripcion || "",
     "Medio": m.medio || "", "Comprobante": m.comprobante === "factura_arca" ? "Factura ARCA" : "Interno",
     "Monto": (m.tipo === "gasto" || m.tipo === "retiro" ? -1 : 1) * Number(m.monto),
     "Cargado el": m.creado_el ? new Date(m.creado_el).toLocaleString("es-AR", { timeZone: "America/Argentina/Buenos_Aires" }) : "",
     "Cargó": m.hecho_por || "",
+    "Anulado": m.anulado_el ? `Sí${m.anulado_por ? `, por ${m.anulado_por}` : ""}: ${m.motivo_anulacion || ""}` : "",
   }));
   const suma = f => movs.filter(f).reduce((a, m) => a + Number(m.monto), 0);
   const resumen = [
@@ -1006,7 +1067,7 @@ async function descargarExcel(movs, titulo) {
   const libro = XLSX.utils.book_new();
   const h1 = XLSX.utils.aoa_to_sheet(resumen); h1["!cols"] = [{ wch: 30 }, { wch: 14 }];
   const h2 = XLSX.utils.json_to_sheet(filas);
-  h2["!cols"] = [{ wch: 11 }, { wch: 9 }, { wch: 16 }, { wch: 34 }, { wch: 13 }, { wch: 13 }, { wch: 12 }, { wch: 20 }, { wch: 12 }];
+  h2["!cols"] = [{ wch: 11 }, { wch: 9 }, { wch: 16 }, { wch: 34 }, { wch: 13 }, { wch: 13 }, { wch: 12 }, { wch: 20 }, { wch: 12 }, { wch: 40 }];
   XLSX.utils.book_append_sheet(libro, h1, "Resumen");
   XLSX.utils.book_append_sheet(libro, h2, "Movimientos");
   const h3 = XLSX.utils.json_to_sheet(porDia(movs).reverse().map(d => ({
@@ -1018,8 +1079,37 @@ async function descargarExcel(movs, titulo) {
   XLSX.writeFile(libro, `caja-${CFG.gym.nombre.replace(/\W+/g, "-").toLowerCase()}-${titulo.replace(" ", "-").toLowerCase()}.xlsx`);
 }
 
+// Anular un movimiento: no se borra, queda tachado con motivo y firma.
+// Si es una cuota, también se anula el cobro y el socio pierde esos días.
+function formAnular(m) {
+  if (!m) return;
+  const cuota = !!m.pago_id;
+  abrir(`
+    <div class="dlg-cab"><h2>Anular movimiento</h2>
+      <button class="btn chico cerrar" data-cerrar type="button">Cancelar</button></div>
+    <form id="f">
+      <p><strong>${esc(m.categoria)}</strong> del ${fechaCorta(m.fecha)} · ${pesos(m.monto)}<br>
+        <span class="sub">${esc(m.descripcion || "")}${m.hecho_por ? ` · cargó ${esc(m.hecho_por)}` : ""}</span></p>
+      ${cuota ? `<p class="nota naranja">Es una cuota: al anularla también se anula el cobro y al socio se le descuentan esos días del vencimiento.</p>` : ""}
+      <div class="campo"><label for="motivo">Motivo</label>
+        <input id="motivo" required placeholder="${cuota ? "Ej.: cobro repetido, la PC se trabó" : "Ej.: cargado dos veces, monto equivocado"}">
+        <span class="ayuda">No se borra: queda tachado en la caja con el motivo y quién lo anuló. Si estaba mal el monto, anulalo y cargalo de nuevo bien.</span></div>
+      <button class="btn peligro">Anular</button>
+    </form>`);
+  $("#motivo").focus();
+  $("#f").onsubmit = e => {
+    e.preventDefault();
+    enviando(e.target, async () => {
+      try {
+        await datos.anularMovimiento(m.id, $("#motivo").value.trim(), firma().hecho_por || yo()?.nombre);
+        cerrar(); aviso(cuota ? "Cuota anulada: se le devolvió el vencimiento" : "Movimiento anulado"); vistaCaja();
+      } catch (err) { aviso(err.message); }
+    });
+  };
+}
+
 function formMovimiento() {
-  const cats = { ingreso: ["Venta", "Clase suelta", "Otro ingreso"], gasto: ["Alquiler", "Luz", "Agua", "Internet", "Limpieza", "Mantenimiento", "Equipamiento", "Sueldos", "Impuestos", "Otro gasto"],
+  const cats = { ingreso: ["Venta", "Clase suelta", "Otro ingreso", AJUSTE.sobra], gasto: ["Alquiler", "Luz", "Agua", "Internet", "Limpieza", "Mantenimiento", "Equipamiento", "Sueldos", "Impuestos", "Otro gasto", AJUSTE.falta],
     aporte: ["Aporte de los dueños"], retiro: ["Retiro de los dueños"] };
   abrir(`
     <div class="dlg-cab"><h2>Anotar movimiento</h2>
@@ -1043,18 +1133,26 @@ function formMovimiento() {
       <button class="btn primario">Guardar movimiento</button>
     </form>`);
   let tipo = "gasto";
-  const llenar = () => { $("#cat").innerHTML = cats[tipo].map(c => `<option>${c}</option>`).join(""); };
+  const llenar = () => { $("#cat").innerHTML = cats[tipo].map(c => `<option>${c}</option>`).join(""); $("#cat").onchange?.(); };
   dlgCuerpo.querySelectorAll("[data-t]").forEach(b => b.onclick = () => {
     tipo = b.dataset.t; dlgCuerpo.querySelectorAll("[data-t]").forEach(x => x.setAttribute("aria-pressed", x === b)); llenar();
   });
   llenar();
-  $("#f").onsubmit = async e => {
+  // ajuste (sobrante/faltante): el detalle es obligatorio, para saber de dónde salió
+  $("#cat").onchange = () => {
+    const aj = esAjuste($("#cat").value);
+    $("#desc").required = aj;
+    $("#desc").placeholder = aj ? "Obligatorio: por qué no cerró (ej.: contamos la plata y faltaban $2.000)" : "Factura de luz de octubre";
+  };
+  $("#f").onsubmit = e => {
     e.preventDefault();
-    try {
-      await datos.agregarMovimiento({ tipo, categoria: $("#cat").value, monto: Number($("#monto").value), fecha: $("#fecha").value,
-        medio: $("#medio").value, descripcion: $("#desc").value.trim(), comprobante: $("#comp").value, ...firma() });
-      cerrar(); aviso("Movimiento guardado"); vistaCaja();
-    } catch (err) { aviso(err.message); }
+    enviando(e.target, async () => {
+      try {
+        await datos.agregarMovimiento({ tipo, categoria: $("#cat").value, monto: Number($("#monto").value), fecha: $("#fecha").value,
+          medio: $("#medio").value, descripcion: $("#desc").value.trim(), comprobante: $("#comp").value, ...firma() });
+        cerrar(); aviso("Movimiento guardado"); vistaCaja();
+      } catch (err) { aviso(err.message); }
+    });
   };
 }
 
